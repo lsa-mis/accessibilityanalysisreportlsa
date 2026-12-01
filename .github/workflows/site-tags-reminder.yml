@@ -1,0 +1,46 @@
+name: Site tags reminder
+
+# data/site-tags.csv is a manual Siteimprove export; nothing refreshes it on
+# its own. Every Monday this opens one issue when the file is more than 30
+# days old (SITE_TAGS_MAX_AGE_DAYS overrides the limit), and closes that issue
+# once the file is updated. Set the SITE_TAGS_REMINDER_ASSIGNEES repo variable
+# to a comma-separated list of GitHub logins to assign the issue. Reads commit
+# dates and issues only: no Siteimprove or Asana calls, no commits.
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+      timezone: America/Detroit
+  push:
+    branches:
+      - main
+    paths:
+      - data/site-tags.csv
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: site-tags-reminder
+  cancel-in-progress: false
+
+jobs:
+  remind:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Open or close the refresh reminder
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SITE_TAGS_MAX_AGE_DAYS: ${{ vars.SITE_TAGS_MAX_AGE_DAYS }}
+          SITE_TAGS_REMINDER_ASSIGNEES: ${{ vars.SITE_TAGS_REMINDER_ASSIGNEES }}
+        run: python scripts/check_site_tags_age.py
