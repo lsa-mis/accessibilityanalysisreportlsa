@@ -20,7 +20,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url || steps.deployment_last.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -78,6 +78,39 @@ jobs:
         with:
           path: _site
 
+      # Right after an upload GitHub can take a few seconds, and now and then
+      # up to a minute, to list the new artifact. A deploy that looks before
+      # then fails with 'No artifacts named "github-pages" were found'
+      # (actions/deploy-pages#451). So the deploy waits briefly first and, if
+      # it still fails, tries again after one and then two more minutes.
+      #
+      # Only the deploy is repeated, never the upload: the deploy stops when
+      # it finds two artifacts with the same name. That is also why re-running
+      # a failed run does not help, since it uploads again
+      # (actions/deploy-pages#338). Start a new run with "Run workflow".
+      - name: Wait for GitHub to list the upload
+        run: sleep 10
+
       - name: Deploy to GitHub Pages
         id: deployment
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      - name: Wait before the second try
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+
+      - name: Deploy to GitHub Pages (second try)
+        id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      - name: Wait before the last try
+        if: steps.deployment_retry.outcome == 'failure'
+        run: sleep 120
+
+      - name: Deploy to GitHub Pages (last try)
+        id: deployment_last
+        if: steps.deployment_retry.outcome == 'failure'
         uses: actions/deploy-pages@v4
