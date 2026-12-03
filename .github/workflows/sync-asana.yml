@@ -4,7 +4,8 @@ name: Sync Siteimprove → Asana
 # when a refresh run completes successfully, this runs and pushes the fresh
 # Siteimprove data to the Asana board. Reads data/sites.json and
 # data/site-tags.csv straight from the checkout — no URLs, no Pages-deploy
-# race. Also runnable on demand from the Actions tab.
+# race. Also runnable on demand from the Actions tab. A second step then
+# mirrors the board's WordPress section into the WordPress project.
 on:
   workflow_run:
     workflows: ["Refresh Siteimprove data"]
@@ -75,3 +76,29 @@ jobs:
           # Data source left unset → config defaults to the repo's local
           # data/sites.json + data/site-tags.csv from this checkout.
         run: python -m asana_sync.sync
+
+      # Then mirror the inventory board's WordPress section into the WordPress
+      # project (asana_sync/section_mirror.py), reading the board the step
+      # above just updated. A manual run uses the Dry run checkbox; a chained
+      # run stays dry until the MIRROR_DRY_RUN repo variable is 'false'.
+      - name: Resolve mirror dry-run flag
+        id: mirror_flags
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "dry_run=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "dry_run=${{ vars.MIRROR_DRY_RUN || 'true' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mirror WordPress section → WordPress project
+        env:
+          ASANA_TOKEN: ${{ secrets.ASANA_TOKEN }}
+          DRY_RUN: ${{ steps.mirror_flags.outputs.dry_run }}
+          ASANA_PROJECT_GID: ${{ vars.ASANA_PROJECT_GID }}
+          ASANA_WORKSPACE_GID: ${{ vars.ASANA_WORKSPACE_GID }}
+          ASANA_PROJECT_NAME: ${{ vars.ASANA_PROJECT_NAME }}
+          TARGET_PCT_FIELD: ${{ vars.TARGET_PCT_FIELD }}
+          WORDPRESS_SITES_ASANA_BOARD: ${{ vars.WORDPRESS_SITES_ASANA_BOARD }}
+          WORDPRESS_MIRROR_SECTION: ${{ vars.WORDPRESS_MIRROR_SECTION }}
+          MIRROR_MAX_CREATES: ${{ vars.MIRROR_MAX_CREATES || '1500' }}
+        run: python -m asana_sync.section_mirror
