@@ -157,20 +157,56 @@ class SectionMirrorTest(unittest.TestCase):
         run_mirror(fake)
         self.assertEqual(fake.creates, [])
 
-    def test_url_on_two_project_tasks_is_skipped(self):
+    def test_every_task_with_the_url_gets_the_numbers(self):
         fake = FakeAsana(
             inventory=[inventory_task("I1", "https://x.lsa.umich.edu/", target=90, pages=4)],
             wordpress=[wordpress_task("W1", "https://x.lsa.umich.edu/", target=80),
                        wordpress_task("W2", "X site", url="x.lsa.umich.edu")])
         run_mirror(fake)
-        self.assertEqual((fake.updates, fake.creates), ([], []))
+        self.assertEqual(sorted(gid for gid, _label, _data in fake.updates), ["W1", "W2"])
+        for _gid, _label, data in fake.updates:
+            self.assertEqual(data, {"custom_fields": {"F-wp-target": 90, "F-wp-pages": 4}})
+        self.assertEqual(fake.creates, [])
 
-    def test_tasks_for_other_sites_are_left_alone_and_listed(self):
+    def test_task_for_a_site_in_another_section_gets_the_numbers_too(self):
+        fake = FakeAsana(
+            inventory=[inventory_task("I1", "https://wp.lsa.umich.edu/", target=90, pages=4),
+                       inventory_task("I2", "https://aem.lsa.umich.edu/", target=99.5, pages=40,
+                                      section="S-aem")],
+            wordpress=[wordpress_task("W1", "AEM site - a11y", url="https://aem.lsa.umich.edu",
+                                      target=70, pages=40)])
+        run_mirror(fake)
+        # The AEM site's task gets its Target % (Pages already matches) ...
+        self.assertEqual(fake.updates, [("W1", ANY, {"custom_fields": {"F-wp-target": 99.5}})])
+        # ... and only this board's own site is created; never one for the AEM site.
+        self.assertEqual([name for _p, name, _f, _s in fake.creates], ["https://wp.lsa.umich.edu/"])
+
+    def test_task_whose_url_is_not_on_the_inventory_board_is_listed_and_left_alone(self):
         fake = FakeAsana(inventory=[],
                          wordpress=[wordpress_task("W9", "https://gone.lsa.umich.edu/", target=50)])
         out = run_mirror(fake)
         self.assertEqual((fake.updates, fake.creates), ([], []))
+        self.assertIn("isn't on the inventory board", out)
         self.assertIn("https://gone.lsa.umich.edu/", out)
+
+    def test_tasks_without_a_url_are_listed(self):
+        fake = FakeAsana(inventory=[],
+                         wordpress=[wordpress_task("W9", "MICUSP - a11y", target=50)])
+        out = run_mirror(fake)
+        self.assertEqual((fake.updates, fake.creates), ([], []))
+        self.assertIn("no URL in the name or a URL column", out)
+        self.assertIn("MICUSP - a11y", out)
+
+    def test_task_with_two_sites_urls_is_left_alone(self):
+        fake = FakeAsana(
+            inventory=[inventory_task("I1", "https://a.lsa.umich.edu/", target=90, pages=4),
+                       inventory_task("I2", "https://b.lsa.umich.edu/", target=95, pages=5,
+                                      section="S-aem")],
+            wordpress=[wordpress_task("W1", "https://a.lsa.umich.edu/",
+                                      url="https://b.lsa.umich.edu/", target=10, pages=1)])
+        run_mirror(fake)
+        # No numbers written, and no second task made for site A.
+        self.assertEqual((fake.updates, fake.creates), ([], []))
 
     def test_only_number_columns_that_exist_are_written(self):
         fields = {PAGES: {"gid": "F-wp-pages", "type": "number"},
@@ -308,6 +344,23 @@ class TaggedMirrorTest(unittest.TestCase):
         self.assertEqual(fake.updates, [("W1", ANY, {"custom_fields": {"F-wp-target": 97}})])
         self.assertEqual(fake.creates, [])
 
+    def test_board_task_for_a_site_without_ds_rse_tags_gets_the_numbers_by_public_url(self):
+        fields = {TARGET: {"gid": "F-wp-target", "type": "number"},
+                  PAGES: {"gid": "F-wp-pages", "type": "number"},
+                  "public url": {"gid": "F-wp-url", "type": "text"},
+                  "SiteImprove Link": {"gid": "F-wp-link", "type": "text"}}
+        task = wordpress_task("W1", "AAPI UM History - a11y",
+                              url="https://aapi.umhistorylabs.lsa.umich.edu")
+        fake = FakeAsana(
+            inventory=[inventory_task("I1", "https://aapi.umhistorylabs.lsa.umich.edu",
+                                      target=98.2, pages=120, section="S-infra",
+                                      tags="Infrastructure, LSA, Openshift")],
+            wordpress=[task], wp_fields=fields)
+        run_mirror(fake, entry=DS_RSE)
+        self.assertEqual(fake.updates, [("W1", ANY, {"custom_fields": {"F-wp-target": 98.2,
+                                                                        "F-wp-pages": 120}})])
+        self.assertEqual(fake.creates, [])
+
     def test_stops_when_the_inventory_board_has_no_tags_column(self):
         fields = {k: v for k, v in INV_FIELDS.items() if k != config.TAGS_FIELD}
         fake = FakeAsana(inventory=[], wordpress=[], inv_fields=fields)
@@ -334,7 +387,7 @@ class MirrorConfigTest(unittest.TestCase):
         expected = {"WordPress": ("WORDPRESS_SITES_ASANA_BOARD", "1220680644704927"),
                     "Courses Site": ("WP_COURSES_ASANA_BOARD", "1220680385205060"),
                     "Infrastructure": ("INFRA_CPANEL_OPENSHIFT", "1217881743396130"),
-                    "DS/RSE": ("DS_RSE_ASANA_BOARD", "1221134297514775")}
+                    "DS/RSE": ("DS_RSE_ASANA_BOARD", "1221135212959601")}
         got = {mirror.mirror_name(m): m["project_gid"] for m in config.SECTION_MIRRORS}
         self.assertEqual(set(got), set(expected))
         for name, (variable, fallback) in expected.items():
