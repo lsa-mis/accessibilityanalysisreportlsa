@@ -1,4 +1,4 @@
-// Focused integration check against a local preview; see README for Playwright setup.
+// Focused integration check against a local preview; see docs/development.md for Playwright setup.
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const { gzipSync } = require("node:zlib");

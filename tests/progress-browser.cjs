@@ -1,4 +1,4 @@
-// Optional integration checks against a local preview; see README for setup.
+// Optional integration checks against a local preview; see docs/development.md for setup.
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const { gzipSync } = require("node:zlib");

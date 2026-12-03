@@ -34,8 +34,8 @@ from this file, so sites added or retagged in Siteimprove since then are missing
 1. In Siteimprove, open **Settings → Sites** and choose **Export**. Clear any search or filter first.
 2. Run `python3 scripts/update_site_tags.py ~/Downloads/sites.csv --pr`, then merge the pull request it opens.
 
-This issue closes on its own once the file is updated. More detail is in the README under \
-"Site tags (CSV-driven)".
+This issue closes on its own once the file is updated. More detail is in \
+`docs/site-tags.md`.
 """
 
 

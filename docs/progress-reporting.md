@@ -1,0 +1,91 @@
+# Dated progress reporting
+
+Back to the [README](../README.md).
+
+Both pages share one header (search, Live snapshot | Progress over time) with their own tabs directly below it. The live snapshot's **Common problems** tab groups Siteimprove rules by who fixes them (content editors, designers, web developers, PDF authors), lists the sites with the most cases, and copies a training brief; its guidance text in `rule-guidance.js` is a draft for the team to edit. Site lists per problem need a `rules.json` written by the updated fetch; older files fall back to totals with a note.
+
+The dashboard links to `progress.html` for leadership and department reporting, not editor task management. Choose any two saved dates with the calendar (only comparable snapshots can be picked; older imports are shown struck through) or use the last week/month/3 months/since-tracking-began shortcuts. The default compares the latest saved date with one month earlier, using the nearest available observation **on or before** that baseline. Missing dates are not interpolated. Multiple observations on one day are retained; the date selector uses the latest valid observation on that date.
+
+All Progress over time tabs use each selected date's own reliable metrics and
+site metadata for platform, label, and search filters (`ProgressCore.compareDates`).
+Changing the other date does not change a date's totals. Overview, Departments,
+Sites, supplementary measures, and exports show date-specific coverage; unavailable
+metrics remain unknown, not zero. Aggregate deltas are neutral when the contributing
+site sets differ. Today's department mapping applies to both dates.
+
+A shared site-inventory summary is visible in every Progress tab: start/end
+counts, net increase or decrease, and links to sites only in either date's selection.
+Inventory counts include sites with running scans or missing metrics; reliable-score
+coverage is shown separately. Filter/tag changes can move sites into or out of a
+selection without a site being created or retired. Both CSV exports carry this context.
+
+The Progress average-score trend also follows these filters, loading the archived
+snapshots rather than using the unfiltered index averages. Its table reports
+reliable-score coverage on each day, and missing values leave gaps in the line.
+The live snapshot's separate portfolio-history trend remains explicitly unfiltered.
+Its summary widget retains matched-cohort comparisons (`ProgressCore.compare`):
+platform/label filters use later labels, or earlier labels for missing sites.
+The live dashboard's status/scan filters do not redefine historical cohorts.
+
+## Issues comparison
+
+The Issues comparison uses the selected start and end snapshots, not necessarily
+the latest snapshot. Its occurrence columns and CSV identify both dates; changes
+use each date's own sites with reliable per-issue counts. The start total stays
+fixed when the end date changes; differing site coverage is explicitly flagged.
+
+## Definitions and data quality
+
+- **Headline measures:** WCAG A + AA + ARIA, with AAA, best practices, and PDF measures separate.
+- **Occurrences:** detected instances. **Issue types:** failing rule/site pairs; summing them does not produce a portfolio-distinct rule count.
+- **Changes by issue (Issues tab):** occurrences of each Siteimprove rule on the two dates, shown under the plain-language title from `rule-guidance.js` (rule 53, Siteimprove's "Headings are not structured", reads "Heading levels are skipped") with Siteimprove's own title beneath. Each date independently counts its sites with reliable archived per-rule data (`ProgressCore.issueChanges`), with filters applied to that date's site metadata. Unavailable data is never zero. Coverage counts and warnings accompany the table and CSV; when the site sets differ, deltas are neutral recorded-total differences, not improvements or regressions. Totals can differ from Overview if some sites lack verified per-rule counts. Level AAA is a separate filter, as on the Common problems tab. Per-rule counts exist from the November 5, 2026 observation on.
+- **Net change:** later minus earlier, with before/after counts displayed. A reduction is not proof of fixes: pages, scan scope, and newly discovered issues can change.
+- **Matched cohorts:** used for individual site changes, ready-line crossings, and the live snapshot's comparison widget, not to restrict Progress daily totals. Target and issue/PDF coverage may differ; each reports its denominator. Only-in-start/end filter selections include inventory and tagging changes, not remediation.
+- **Reliable targets:** numeric, not estimated, no recorded data errors, and a usable scan (`ok` or the existing `stale` status). Failed/running/unknown scans and missing scores stay in the data-gap group with reasons. The existing 14-day scan-staleness classification remains visible through scan metadata; collection time is never presented as scan time.
+- **Ready-line crossings:** each site is measured against its own manual-testing line: **93% for LSA AEM sites, 98% for every other platform** (`ProgressCore.readyThreshold`). Confirmed targets on both dates must cross that line; a newly observed site above 98% is not counted as a crossing. No comparable cohort means unknown, not zero.
+- **Ready for manual testing:** a confirmed Title II target of at least 93% for LSA AEM sites or 98% for every other platform (`ProgressCore.ready`); it excludes estimates and unusable scans, and does not assert compliance.
+- **Collection failures:** exhausted core API/network failures do not replace last-good data or create a history entry. Per-site unsupported/forbidden metrics (HTTP 403/404), and sites Siteimprove has never scanned (HTTP 400, 0 pages), remain unavailable rather than becoming zero; they do not fail the run. Rate limits, server errors and authentication failures still do, and the log names the status code and request for each failed site. Failed-attempt status is published separately where possible; observations older than 30 hours also show an overdue warning.
+
+CSV, copyable summaries, and print reports use the same selected dates/filters and calculation logic. CSV exports escape spreadsheet formulas in text fields while preserving numerical reductions.
+
+## Department mapping
+
+Maintain `data/site-departments.csv` with these headers:
+
+```csv
+site_id,url,department
+```
+
+Provide a Siteimprove ID, a canonical site URL, or both, and one nonempty primary department per row. Duplicate IDs/normalized URLs are rejected. IDs take precedence, with normalized URL fallback; protocol, `www.`, and trailing slashes are ignored, but paths are case-sensitive. URLs containing query strings or fragments are rejected as ambiguous.
+
+The supplied file intentionally has no invented assignments. Until the team provides mappings, sites appear under **Unmapped**. The latest validated mapping is applied to both comparison dates, describing current responsibility rather than historical department ownership. A refresh or backfill validates the CSV and generates `departments.json`.
+
+## History storage and backfill
+
+`data/history/*.json.gz` stores immutable compact observations; `data/history/index.json` contains their actual timestamps and trend summaries. History is retained indefinitely. The collection helper prints its size and warns above 500 MiB; review repository/Pages capacity and deployment size as history grows.
+
+Import compatible snapshots from Git without calling Siteimprove:
+
+```bash
+python3 scripts/progress_history.py --backfill
+```
+
+This command uses the available local Git history, skips incompatible/in-progress snapshots with an explicit diagnostic, deduplicates repeat imports, and preserves gaps. Collection timestamps come from snapshot metadata, not commit dates. Historical snapshots do not record successful issue/PDF endpoint collection, and some predate scan metadata; their unsupported deltas remain unavailable. New verified issue-count comparisons require observations collected with the updated pipeline. Backfill never creates fake evidence of success for those metrics.
+
+Archive a newly collected complete snapshot:
+
+```bash
+python3 scripts/progress_history.py
+```
+
+The archive step also reads the `rules.json` written by the same collection run (matched on `generated_at`) and stores each site's occurrences per rule as `rule_occurrences`, with rule titles and levels under `rules`. A site only gets per-rule counts when its issue counts are verified and the per-rule counts add up to its per-level totals; otherwise they stay unavailable and the run logs a warning.
+
+Observations archived before that step existed can be given their per-rule counts from the `rules.json` that the same run committed to Git:
+
+```bash
+python3 scripts/progress_history.py --backfill-rule-counts
+```
+
+An enriched observation replaces its file (the name carries a content digest); every value already archived stays as it was. Observations whose run recorded only portfolio totals per rule (before November 5, 2026) are left untouched.
+
+Both commands accept `--data-dir` for isolated output (that directory must contain the mapping CSV, and the normal archive command also needs `sites.json`). Department data can remain empty for local previews.
