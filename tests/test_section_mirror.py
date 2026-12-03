@@ -1,9 +1,11 @@
 """Checks for the inventory-section → Asana project mirror (asana_sync.section_mirror)."""
 
 import io
+import json
 import os
 import sys
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import ANY, patch
@@ -607,7 +609,8 @@ class BatchCreateTest(unittest.TestCase):
             "relative_path": "/tasks", "method": "post",
             "data": {"name": "https://b.lsa.umich.edu/", "projects": ["P"],
                      "custom_fields": {"F": 1},
-                     "memberships": [{"project": "P", "section": "S"}]}}]})
+                     "memberships": [{"project": "P", "section": "S"}]}}]},
+            safe_to_repeat=False)
 
     def test_moves_tasks_through_the_batch_api(self):
         client = AsanaClient("token", dry_run=False, write_delay=0)
@@ -617,7 +620,8 @@ class BatchCreateTest(unittest.TestCase):
             moved = client.batch_move_tasks([("T1", "https://b.lsa.umich.edu/", "S")])
         self.assertEqual(moved, 1)
         request.assert_called_once_with("POST", "/batch", {"actions": [{
-            "relative_path": "/sections/S/addTask", "method": "post", "data": {"task": "T1"}}]})
+            "relative_path": "/sections/S/addTask", "method": "post", "data": {"task": "T1"}}]},
+            safe_to_repeat=True)
 
     def test_dry_run_sends_nothing(self):
         client = AsanaClient("token", dry_run=True, write_delay=0)
@@ -679,6 +683,74 @@ class BatchCreateTest(unittest.TestCase):
         self.assertIn("memberships.project.gid", plain)
         self.assertNotIn("assignee", plain)
         self.assertEqual(extra[-2:], ["assignee", "due_on"])
+
+
+def http_error(code):
+    return urllib.error.HTTPError("https://app.asana.com/api/1.0/x", code, "error", {},
+                                  io.BytesIO(b'{"errors": []}'))
+
+
+def http_reply(payload):
+    return io.BytesIO(json.dumps(payload).encode())
+
+
+class RetryPolicyTest(unittest.TestCase):
+    """What gets sent again after an error, checked where requests leave the
+    client (urlopen), so a retry anywhere on the way out is counted."""
+
+    def send(self, call, answers):
+        """(what call returned or the AsanaError it raised, requests sent)."""
+        client = AsanaClient("token", dry_run=False, write_delay=0)
+        with patch("asana_sync.asana_client.urllib.request.urlopen",
+                   side_effect=answers) as urlopen, \
+                patch("asana_sync.asana_client.time.sleep"), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            try:
+                result = call(client)
+            except AsanaError as exc:
+                result = exc
+        return result, urlopen.call_count
+
+    def test_creates_are_not_sent_again_after_a_server_error(self):
+        creates = {
+            "batch of tasks": lambda c: c.batch_create_tasks("P", [("https://a.lsa.umich.edu/", {})]),
+            "task": lambda c: c.create_task("P", "https://a.lsa.umich.edu/", {}, None, None),
+            "section": lambda c: c.create_section("P", "Uncategorized sites (Siteimprove)"),
+            "field": lambda c: c.create_text_field("W", "P", "public url"),
+        }
+        for what, call in creates.items():
+            for code in (500, 502, 503, 504):
+                with self.subTest(create=what, status=code):
+                    result, sent = self.send(call, [http_error(code), http_reply({"data": {}})])
+                    self.assertEqual(sent, 1)
+                    self.assertIsInstance(result, AsanaError)
+                    self.assertIn("Not sent again", str(result))
+
+    def test_a_create_turned_away_by_the_rate_limit_is_sent_again(self):
+        # A 429 means Asana didn't act on the request, so it can't double up.
+        result, sent = self.send(lambda c: c.batch_create_tasks("P", [("x", {})]),
+                                 [http_error(429), http_reply({"data": [{"status_code": 201}]})])
+        self.assertEqual((result, sent), (1, 2))
+
+    def test_requests_safe_to_repeat_are_sent_again_after_a_server_error(self):
+        ok = {"data": [{"status_code": 200}]}
+        safe = {
+            "task list": (lambda c: c.list_tasks("P"), {"data": []}, []),
+            "batch of updates": (lambda c: c.batch_update_tasks([("T1", "a", {})]), ok, 1),
+            "batch of moves": (lambda c: c.batch_move_tasks([("T1", "a", "S")]), ok, 1),
+            "field update": (lambda c: c.update_task_fields("T1", "a", {"F": 1}), {"data": {}},
+                             None),
+        }
+        for what, (call, payload, expected) in safe.items():
+            with self.subTest(request=what):
+                result, sent = self.send(call, [http_error(503), http_reply(payload)])
+                self.assertEqual((result, sent), (expected, 2))
+
+    def test_a_refused_request_is_never_sent_again(self):
+        result, sent = self.send(lambda c: c.batch_move_tasks([("T1", "a", "S")]),
+                                 [http_error(403), http_reply({"data": []})])
+        self.assertEqual(sent, 1)
+        self.assertIsInstance(result, AsanaError)
 
 
 if __name__ == "__main__":

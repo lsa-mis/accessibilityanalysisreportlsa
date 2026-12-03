@@ -462,10 +462,13 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         if not new_section_gid and not asana.dry_run:
             raise MirrorStop(f"couldn't make section {new_section!r}; no tasks were made or "
                              f"moved (the numbers were written).")
-    created = (asana.batch_create_tasks(target_gid, creates, new_section_gid)
-               if creates else 0)
+    # Moves before creates: a move is safe to repeat and gets retried, but a
+    # create that hits a server error fails at once (never sent twice), and
+    # that shouldn't hold the moves up.
     moved = (asana.batch_move_tasks([(t["gid"], t.get("name") or t["gid"], new_section_gid)
                                      for t in moves]) if moves else 0)
+    created = (asana.batch_create_tasks(target_gid, creates, new_section_gid)
+               if creates else 0)
     print(f"  Done. matched={matched} matched-other-sites={other_sites} updated={updated} "
           f"already-current={in_sync} created={created} moved-into-section={moved} "
           f"skipped-ambiguous={ambiguous}"
