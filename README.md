@@ -323,15 +323,22 @@ A separate, **manual-only** workflow — `.github/workflows/sync-asana-dsrse.yml
 - **Settings:** `DSRSE_PROJECT_GID` (default `1219897101076354`), `DSRSE_URL_FIELD` (default `Public URL`); `ASANA_TOKEN` is shared with the inventory sync. Not chained to the daily refresh. The token's account must be able to edit this board.
 - **Run locally:** `ASANA_TOKEN=… DRY_RUN=true python -m asana_sync.dsrse_sync`.
 
-### WordPress project mirror
+### Team project mirrors
 
-Right after the inventory sync, a second step in `.github/workflows/sync-asana.yml` runs `python -m asana_sync.section_mirror`. It copies the inventory board's **WordPress** section into the **WordPress** Asana project (the repo variable `WORDPRESS_SITES_ASANA_BOARD`, `1220680644704927`).
+Right after the inventory sync, a second step in `.github/workflows/sync-asana.yml` runs `python -m asana_sync.section_mirror`. It copies sections of the inventory board into the team Asana projects. Each project id is a repo variable:
 
-- **Which tasks:** the open tasks in the inventory board's WordPress section, with the `Siteimprove Target %` and `Number of Pages` the inventory sync keeps on them.
-- **Matching:** each one is matched to the WordPress project's task for the same URL: the URL in the task name, or in a text column whose name contains "url", "website" or "link" (scheme, `www.` and trailing slash ignored). A URL found on more than one task is logged and skipped.
+| Inventory board section | Asana project (repo variable) | New-task section variable (optional) |
+| --- | --- | --- |
+| WordPress | `WORDPRESS_SITES_ASANA_BOARD` (`1220680644704927`) | `WORDPRESS_MIRROR_SECTION` |
+| Courses Site | `WP_COURSES_ASANA_BOARD` (`1220680385205060`) | `WP_COURSES_MIRROR_SECTION` |
+| Infrastructure | `INFRA_CPANEL_OPENSHIFT` (`1217881743396130`) | `INFRA_MIRROR_SECTION` |
+
+- **Which tasks:** the open tasks in that section of the inventory board, with the `Siteimprove Target %` and `Number of Pages` the inventory sync keeps on them.
+- **Matching:** each one is matched to the project's task for the same URL: the URL in the task name, or in a text column whose name contains "url", "website" or "link" (scheme, `www.` and trailing slash ignored). A URL found on more than one task is logged and skipped.
 - **Existing tasks:** only `Siteimprove Target %` and `Number of Pages` are written, only when the value changed, and never blanked out. Every other column is left as it is.
-- **Missing sites:** get a new task, named like the inventory task, with those two values (and the URL column, if the project has exactly one). Set the repo variable `WORDPRESS_MIRROR_SECTION` to a section name to put new tasks there.
-- **Never** deletes, completes, moves or renames tasks, adds fields or sections, or writes to the inventory board. Tasks for sites no longer in the WordPress section are listed in the log and left alone. If the project has 10 or more tasks and none carries a URL, a live run stops before writing rather than create duplicates.
-- **Dry run first:** a chained run stays dry until you set the repo variable `MIRROR_DRY_RUN` to `false`; a manual run uses the *Dry run* checkbox. Every run logs the project's columns and each change it makes (or would make). The first live run creates about 1,100 tasks; `MIRROR_MAX_CREATES` (default 1500) caps creations per run.
-- **Access:** reuses `ASANA_TOKEN`. That Asana account must be a member of the WordPress project with edit access.
+- **Missing sites:** get a new task, named like the inventory task, with those two values (and the URL column, if the project has exactly one). Set the project's new-task section variable to a section name to put new tasks there.
+- **Never** deletes, completes, moves or renames tasks, adds fields or sections, or writes to the inventory board. Tasks for sites no longer in the section are listed in the log and left alone. If a project has 10 or more tasks and none carries a URL, a live run stops before writing to it rather than create duplicates.
+- **One project's problem doesn't block the others:** if a project can't be opened or lacks both columns, that mirror stops with a message, the others still run, and the step fails so it's noticed.
+- **Dry run first:** a chained run stays dry until you set the repo variable `MIRROR_DRY_RUN` to `false`; a manual run uses the *Dry run* checkbox. Every run logs each project's columns and each change it makes (or would make). `MIRROR_MAX_CREATES` (default 1500) caps creations per project per run.
+- **Access:** reuses `ASANA_TOKEN`. That Asana account must be a member of each project with edit access.
 - **Run locally:** `ASANA_TOKEN=… DRY_RUN=true python -m asana_sync.section_mirror`.

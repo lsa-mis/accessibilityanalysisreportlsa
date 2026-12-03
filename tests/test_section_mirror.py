@@ -1,6 +1,7 @@
 """Checks for the inventory-section → Asana project mirror (asana_sync.section_mirror)."""
 
 import io
+import os
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -176,7 +177,7 @@ class SectionMirrorTest(unittest.TestCase):
         fake = FakeAsana(
             inventory=[inventory_task("I1", "https://b.lsa.umich.edu/", target=95.5, pages=3)],
             wordpress=[], wp_fields={"Status": {"gid": "F-wp-status", "type": "enum"}})
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(mirror.MirrorStop):
             run_mirror(fake)
         self.assertEqual(fake.creates, [])
 
@@ -185,7 +186,7 @@ class SectionMirrorTest(unittest.TestCase):
         fake = FakeAsana(
             inventory=[inventory_task("I1", "https://b.lsa.umich.edu/", target=95.5, pages=3)],
             wordpress=wordpress)
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(mirror.MirrorStop):
             run_mirror(fake)
         self.assertEqual((fake.updates, fake.creates), ([], []))
 
@@ -205,14 +206,84 @@ class SectionMirrorTest(unittest.TestCase):
             def list_tasks(self, gid):
                 raise AssertionError("should stop before reading any tasks")
 
-        with self.assertRaises(SystemExit) as stop:
+        with self.assertRaises(mirror.MirrorStop) as stop:
             run_mirror(NoAccess(inventory=[], wordpress=[]))
-        self.assertIn("edit access", str(stop.exception.code))
+        self.assertIn("edit access", str(stop.exception))
 
     def test_refuses_to_mirror_into_the_inventory_board(self):
         fake = FakeAsana(inventory=[], wordpress=[])
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(mirror.MirrorStop):
             run_mirror(fake, project_gid=INV)
+
+
+class ThreeProjects(FakeAsana):
+    """An inventory board with WordPress, Courses Site and Infrastructure
+    sections, each holding one site; the Courses project can't be opened."""
+
+    def __init__(self):
+        super().__init__(inventory=[
+            inventory_task("I1", "https://wp.lsa.umich.edu/", target=90, pages=2),
+            inventory_task("I2", "https://courses.lsa.umich.edu/x/", target=91, pages=3,
+                           section="S-courses"),
+            inventory_task("I3", "https://infra.lsa.umich.edu/", target=92, pages=4,
+                           section="S-infra"),
+        ], wordpress=[])
+
+    def section_map(self, gid):
+        if gid == INV:
+            return {"WordPress": "S-wordpress", "Courses Site": "S-courses",
+                    "Infrastructure": "S-infra"}
+        return {}
+
+    def resolve_project(self, *, project_gid, project_name, workspace_gid):
+        if project_gid == "P-courses":
+            raise AsanaError("GET /projects/P-courses -> 403: Forbidden")
+        return super().resolve_project(project_gid=project_gid, project_name=project_name,
+                                       workspace_gid=workspace_gid)
+
+
+class MirrorsRunTest(unittest.TestCase):
+    MIRRORS = [{"section": "WordPress", "project_gid": "P-wp", "new_task_section": ""},
+               {"section": "Courses Site", "project_gid": "P-courses", "new_task_section": ""},
+               {"section": "Infrastructure", "project_gid": "P-infra", "new_task_section": ""}]
+
+    def run_main(self, fake, mirrors):
+        with patch.object(mirror, "AsanaClient", lambda *args, **kwargs: fake), \
+                patch.multiple(config, SECTION_MIRRORS=mirrors, ASANA_PROJECT_GID=INV), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            mirror.main()
+
+    def test_one_project_failing_does_not_stop_the_others(self):
+        fake = ThreeProjects()
+        with self.assertRaises(SystemExit) as stop:
+            self.run_main(fake, self.MIRRORS)
+        self.assertEqual([(project, name) for project, name, _fields, _section in fake.creates],
+                         [("P-wp", "https://wp.lsa.umich.edu/"),
+                          ("P-infra", "https://infra.lsa.umich.edu/")])
+        self.assertIn("Courses Site", str(stop.exception.code))
+
+    def test_all_projects_ok_finishes_without_an_error(self):
+        fake = ThreeProjects()
+        self.run_main(fake, [m for m in self.MIRRORS if m["section"] != "Courses Site"])
+        self.assertEqual(len(fake.creates), 2)
+
+
+class MirrorConfigTest(unittest.TestCase):
+    def test_each_section_reads_its_own_repo_variable(self):
+        expected = {"WordPress": ("WORDPRESS_SITES_ASANA_BOARD", "1220680644704927"),
+                    "Courses Site": ("WP_COURSES_ASANA_BOARD", "1220680385205060"),
+                    "Infrastructure": ("INFRA_CPANEL_OPENSHIFT", "1217881743396130")}
+        got = {m["section"]: m["project_gid"] for m in config.SECTION_MIRRORS}
+        self.assertEqual(set(got), set(expected))
+        for section, (variable, fallback) in expected.items():
+            with self.subTest(section=section):
+                self.assertEqual(got[section], os.environ.get(variable) or fallback)
+
+    def test_every_mirrored_section_is_one_the_inventory_sync_fills(self):
+        routed = {s["name"] for s in config.SECTIONS}
+        for m in config.SECTION_MIRRORS:
+            with self.subTest(section=m["section"]):
+                self.assertIn(m["section"], routed)
 
 
 class BatchCreateTest(unittest.TestCase):

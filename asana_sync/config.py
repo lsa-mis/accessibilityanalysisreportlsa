@@ -120,18 +120,29 @@ DSRSE_URL_FIELD = _env_str("DSRSE_URL_FIELD", "Public URL")
 # Never deletes, completes, moves or renames tasks, never adds fields or
 # sections, and never writes to the inventory board.
 # --------------------------------------------------------------------------
+#
+# Each project id comes from a repo variable (falling back to the id it held
+# when added). "new_task_section" optionally names the section of that
+# project new tasks go into; blank = wherever Asana puts a new task.
 SECTION_MIRRORS: list[dict] = [
     {
         "section": "WordPress",
-        # Repo variable WORDPRESS_SITES_ASANA_BOARD holds the project id.
         "project_gid": _env_str("WORDPRESS_SITES_ASANA_BOARD", "1220680644704927"),
-        # Optional: name of the section in that project new tasks go into.
-        # Blank = wherever Asana puts a new task by default.
         "new_task_section": _env_str("WORDPRESS_MIRROR_SECTION", ""),
     },
+    {
+        "section": "Courses Site",
+        "project_gid": _env_str("WP_COURSES_ASANA_BOARD", "1220680385205060"),
+        "new_task_section": _env_str("WP_COURSES_MIRROR_SECTION", ""),
+    },
+    {
+        "section": "Infrastructure",
+        "project_gid": _env_str("INFRA_CPANEL_OPENSHIFT", "1217881743396130"),
+        "new_task_section": _env_str("INFRA_MIRROR_SECTION", ""),
+    },
 ]
-# Backstop on tasks created per mirror per run. The first WordPress run
-# creates about 1,100; later runs only add sites new to the section.
+# Backstop on tasks created per mirror per run. A first run creates one task
+# per site the project doesn't have yet; later runs only add new sites.
 MIRROR_MAX_CREATES = _env_int("MIRROR_MAX_CREATES", 1500)
 
 # --------------------------------------------------------------------------

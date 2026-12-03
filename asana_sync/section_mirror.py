@@ -2,8 +2,10 @@
 Inventory board sections → other Asana projects.
 
 Runs right after the inventory sync (.github/workflows/sync-asana.yml). For
-each entry in config.SECTION_MIRRORS (today: the WordPress section → the
-WordPress project):
+each entry in config.SECTION_MIRRORS (WordPress → the WP sites project,
+Courses Site → the WP courses project, Infrastructure → the cPanel/OpenShift
+project). A problem with one project (no access, missing columns, …) stops
+only that mirror; the others still run and the step then exits non-zero.
 
   * Take the OPEN tasks in that section of the inventory board, with the
     Siteimprove Target % and Number of Pages the inventory sync keeps on them.
@@ -43,6 +45,10 @@ _URL_COLUMN_HINTS = ("url", "website", "link")
 # A project with at least this many tasks and not one URL among them is most
 # likely keyed by site name, so matching can't work there.
 _NO_URL_GUARD = 10
+
+
+class MirrorStop(Exception):
+    """One mirror can't go on; main() reports it and runs the others."""
 
 
 def url_key(text: str | None) -> str:
@@ -98,7 +104,7 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
     value_fields = (config.TARGET_PCT_FIELD, config.PAGES_FIELD)
     print(f"\n{section_name} section → project {target_gid}")
     if target_gid == inventory["gid"]:
-        sys.exit(f"Refusing to mirror {section_name!r} into the inventory board itself.")
+        raise MirrorStop(f"refusing to mirror {section_name!r} into the inventory board itself.")
 
     # Target project first, so a missing permission fails fast. Its columns
     # decide what can be written and matched on.
@@ -106,8 +112,8 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         target = asana.resolve_project(project_gid=target_gid, project_name="",
                                        workspace_gid=None)
     except AsanaError as exc:
-        sys.exit(f"Can't open project {target_gid} with ASANA_TOKEN ({exc}). Add that token's "
-                 f"Asana account to the project with edit access.")
+        raise MirrorStop(f"can't open project {target_gid} with ASANA_TOKEN ({exc}). Add that "
+                         f"token's Asana account to the project with edit access.") from None
     print(f"  project: {target.get('name')} ({target_gid})")
     field_map = asana.custom_field_map(target_gid)
     print("  columns: " + (", ".join(f"{n} ({m.get('type')})" for n, m in sorted(field_map.items()))
@@ -123,8 +129,8 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         else:
             writable[name] = meta["gid"]
     if not writable:
-        sys.exit(f"Project {target_gid} has no number column named "
-                 f"{' or '.join(map(repr, value_fields))}; nothing to mirror.")
+        raise MirrorStop(f"project {target_gid} has no number column named "
+                         f"{' or '.join(map(repr, value_fields))}; nothing to mirror.")
 
     # Source: the open tasks in that section of the inventory board.
     inv_fields = asana.custom_field_map(inventory["gid"])
@@ -135,7 +141,7 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
                   file=sys.stderr)
     section_gid = asana.section_map(inventory["gid"]).get(section_name)
     if not section_gid:
-        sys.exit(f"No {section_name!r} section on the inventory board.")
+        raise MirrorStop(f"no {section_name!r} section on the inventory board.")
     source = [t for t in asana.list_tasks(inventory["gid"])
               if not t.get("completed")
               and any((m.get("section") or {}).get("gid") == section_gid
@@ -250,11 +256,11 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
             print(f"      … and {len(stray) - 15} more")
 
     if no_url_anywhere:
-        msg = (f"  ⚠ None of the project's {len(target_tasks)} tasks has a URL in its name or a "
+        msg = (f"none of the project's {len(target_tasks)} tasks has a URL in its name or a "
                f"URL column, so there's no telling which sites are already there.")
         if not asana.dry_run:
-            sys.exit(msg + " Stopping before writing anything, to avoid duplicates.")
-        print(msg + " A live run would stop here without writing.", file=sys.stderr)
+            raise MirrorStop(msg + " Stopped before writing anything, to avoid duplicates.")
+        print(f"  ⚠ {msg} A live run would stop here without writing.", file=sys.stderr)
 
     updated = asana.batch_update_tasks(updates) if updates else 0
     created = (asana.batch_create_tasks(target_gid, creates, new_section_gid)
@@ -273,8 +279,16 @@ def main() -> None:
                                       project_name=config.ASANA_PROJECT_NAME,
                                       workspace_gid=config.ASANA_WORKSPACE_GID)
     print(f"  inventory board: {inventory.get('name')} ({inventory['gid']})")
+    stopped = []
     for mirror in config.SECTION_MIRRORS:
-        mirror_section(asana, inventory, mirror)
+        try:
+            mirror_section(asana, inventory, mirror)
+        except (MirrorStop, AsanaError) as exc:
+            stopped.append(mirror["section"])
+            print(f"  ✗ {mirror['section']} mirror stopped: {exc}", file=sys.stderr)
+    if stopped:
+        sys.exit(f"{len(stopped)} of {len(config.SECTION_MIRRORS)} mirror(s) stopped: "
+                 f"{', '.join(stopped)} (see above). The others ran.")
 
 
 if __name__ == "__main__":
