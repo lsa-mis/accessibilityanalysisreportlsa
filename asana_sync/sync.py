@@ -393,7 +393,11 @@ def main() -> None:
             print(f"  · skipping empty section {name!r} (no sites routed to it)")
             continue
         gid = asana.create_section(project_gid, name)
-        sections[name] = gid  # None in dry-run; create_task tolerates it
+        # A dry run gets no gid back. Use a placeholder so the moves into this
+        # new section are still previewed below; it is never sent, because
+        # every write short-circuits in dry run (same idea as
+        # DRY_RUN_NEW_FIELD). Live runs always use the real gid.
+        sections[name] = gid or ("DRY_RUN_NEW_SECTION" if asana.dry_run else None)
         print(f"  + section {name!r}")
 
     # Section gids that belong to THIS project — used both to pick the
@@ -509,9 +513,9 @@ def main() -> None:
             # Siteimprove tag changes automatically. CSV-stub rows
             # (source='inventory', i.e. data from a manual export the API
             # doesn't corroborate) never drive moves — their placement is
-            # left to humans. Also skipped when the target section was only
-            # just created in dry-run (gid unknown), and NEVER moved out of
-            # a protected section (human-curated, e.g. Rails).
+            # left to humans. NEVER moved out of a protected section
+            # (human-curated, e.g. Rails). A section created in this dry run
+            # has a placeholder gid, so moves into it are still logged.
             if section_gid and site.source == "api":
                 current = task_project_sections(existing)
                 if current & protected_gids:

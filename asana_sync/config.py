@@ -124,6 +124,8 @@ DSRSE_URL_FIELD = _env_str("DSRSE_URL_FIELD", "Public URL")
 #   omeka + rse                -> RSE         (RSE is deliberately first)
 #   rse + wp-digitalscholarship-> RSE         (RSE before WordPress)
 #   rse alone                  -> RSE
+#   infrastructure + rse       -> RSE
+#   infrastructure + any other -> Infrastructure (checked right after RSE)
 #   wp-digitalscholarship only -> WordPress
 #   wp-courses (+ wp)          -> Courses Site
 # So RSE is checked before every other section.
@@ -133,6 +135,11 @@ SECTIONS: list[dict] = [
     # reason. Keep the legacy tag matcher so existing Siteimprove labels do
     # not need to be changed before the board rename takes effect.
     {"name": "RSE",          "match": ["rse", "internal"]},
+    # Every Infrastructure-tagged site (cPanel, OpenShift, …) gets its own
+    # section whatever its other tags, so it is checked right after RSE and
+    # ahead of the platform sections: WP + Infrastructure lands here, not in
+    # WordPress.
+    {"name": "Infrastructure", "match": ["infrastructure"]},
     {"name": "AEM",          "match": ["aem"]},
     {"name": "Omeka",        "match": ["omeka"]},
     {"name": "Google Sites", "match": ["google-sites", "google sites", "gsites"]},
