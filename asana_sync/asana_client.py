@@ -109,37 +109,57 @@ class AsanaClient:
     # request rather than by action.
     BATCH_SIZE = 10
 
-    def _batch(self, labeled_actions: list[tuple[str, dict]], what: str) -> int:
+    def _batch(self, labeled_actions: list[tuple[str, dict]], what: str,
+               retries: int = 0) -> int:
         """Run [(label, action), ...] through POST /batch in chunks of 10.
-        Returns the number of successfully applied actions. Dry-run counts
-        (per-item logging is the caller's job) without writing."""
+        Returns the number of successfully applied actions; each one that
+        isn't is printed with "! batch item failed". Dry-run counts
+        (per-item logging is the caller's job) without writing.
+
+        retries: how many more times to send actions that failed with 429
+        or 5xx (or came back without a status). Only for actions that are
+        safe to repeat: a create that failed that way may still have gone
+        through."""
         if not labeled_actions:
             return 0
-        total_chunks = (len(labeled_actions) + self.BATCH_SIZE - 1) // self.BATCH_SIZE
         if self.dry_run:
+            total_chunks = (len(labeled_actions) + self.BATCH_SIZE - 1) // self.BATCH_SIZE
             print(f"  [DRY-RUN] would apply {len(labeled_actions)} {what} "
                   f"in {total_chunks} batch request(s)")
             return len(labeled_actions)
 
         applied = 0
-        for i in range(0, len(labeled_actions), self.BATCH_SIZE):
-            chunk = labeled_actions[i:i + self.BATCH_SIZE]
-            actions = [action for _label, action in chunk]
-            result = self._request("POST", "/batch", {"actions": actions})
-            self._writes += 1
-            statuses = result.get("data") or []
-            for (label, _a), st in zip(chunk, statuses):
-                code = st.get("status_code")
-                if code and code < 400:
-                    applied += 1
-                else:
-                    print(f"  ! batch item failed ({code}) for {label!r}",
-                          file=sys.stderr)
-            chunk_no = i // self.BATCH_SIZE + 1
-            if chunk_no % 20 == 0 or chunk_no == total_chunks:
-                print(f"  … batch {chunk_no}/{total_chunks} ({applied} {what} applied)")
-            if self.write_delay:
-                time.sleep(self.write_delay)
+        pending = list(labeled_actions)
+        for attempt in range(retries + 1):
+            retry: list[tuple[str, dict]] = []
+            total_chunks = (len(pending) + self.BATCH_SIZE - 1) // self.BATCH_SIZE
+            for i in range(0, len(pending), self.BATCH_SIZE):
+                chunk = pending[i:i + self.BATCH_SIZE]
+                actions = [action for _label, action in chunk]
+                result = self._request("POST", "/batch", {"actions": actions})
+                self._writes += 1
+                statuses = result.get("data") or []
+                for n, (label, action) in enumerate(chunk):
+                    code = (statuses[n] if n < len(statuses) else {}).get("status_code")
+                    if code and code < 400:
+                        applied += 1
+                    elif attempt < retries and (not code or code == 429 or code >= 500):
+                        retry.append((label, action))
+                    else:
+                        print(f"  ! batch item failed ({code}) for {label!r}",
+                              file=sys.stderr)
+                chunk_no = i // self.BATCH_SIZE + 1
+                if chunk_no % 20 == 0 or chunk_no == total_chunks:
+                    print(f"  … batch {chunk_no}/{total_chunks} ({applied} {what} applied)")
+                if self.write_delay:
+                    time.sleep(self.write_delay)
+            if not retry:
+                break
+            wait = 5.0 * (attempt + 1)
+            print(f"  {len(retry)} {what} didn't go through; trying again in {wait:.0f}s",
+                  file=sys.stderr)
+            time.sleep(wait)
+            pending = retry
         return applied
 
     def batch_update_tasks(self, updates: list[tuple[str, str, dict]]) -> int:
@@ -157,13 +177,15 @@ class AsanaClient:
         """Move tasks between sections: [(task_gid, label, section_gid), ...].
         Uses POST /sections/{gid}/addTask, which re-homes the task within the
         project (a task has one section per project, so this is a move, not
-        an add)."""
+        an add). A move is safe to repeat, so ones that hit a rate limit or
+        a server error are tried again (twice) before being counted as
+        failed."""
         labeled = [
             (label, {"relative_path": f"/sections/{section_gid}/addTask",
                      "method": "post", "data": {"task": task_gid}})
             for task_gid, label, section_gid in moves
         ]
-        return self._batch(labeled, "section move(s)")
+        return self._batch(labeled, "section move(s)", retries=2)
 
     def batch_create_tasks(self, project_gid: str, tasks: list[tuple[str, dict]],
                            section_gid: str | None = None) -> int:
@@ -329,16 +351,19 @@ class AsanaClient:
                     f"rename section {old_name!r} to {new_name!r}")
 
     # ---- tasks -----------------------------------------------------------
-    def list_tasks(self, project_gid: str) -> list[dict]:
-        return self._paginate(
-            f"/projects/{project_gid}/tasks",
-            {"opt_fields": "name,resource_subtype,completed,"
-                           "custom_fields.gid,"
-                           "custom_fields.name,custom_fields.display_value,"
-                           "custom_fields.enum_value.name,custom_fields.number_value,"
-                           "custom_fields.text_value,"
-                           "memberships.section.name,memberships.section.gid"},
-        )
+    def list_tasks(self, project_gid: str, extra_fields: str = "") -> list[dict]:
+        """Every task in the project. extra_fields adds comma-separated task
+        fields (e.g. "assignee,due_on") to the ones always fetched."""
+        fields = ("name,resource_subtype,completed,"
+                  "custom_fields.gid,"
+                  "custom_fields.name,custom_fields.display_value,"
+                  "custom_fields.enum_value.name,custom_fields.number_value,"
+                  "custom_fields.text_value,"
+                  "memberships.project.gid,"
+                  "memberships.section.name,memberships.section.gid")
+        if extra_fields:
+            fields += "," + extra_fields
+        return self._paginate(f"/projects/{project_gid}/tasks", {"opt_fields": fields})
 
     def create_task(self, project_gid: str, name: str,
                     custom_fields: dict[str, Any], section_gid: str | None,

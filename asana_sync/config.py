@@ -115,8 +115,9 @@ ASANA_TOKEN = os.environ.get("ASANA_TOKEN", "").strip()
 # Each project id comes from a repo variable (falling back to the id it held
 # when added). "new_task_section" optionally names the section of that
 # project new tasks go into (any letter case); blank = wherever Asana puts a
-# new task. A named section that's missing is made when first needed, and
-# that run also moves in the tasks the mirror made before it existed.
+# new task. A named section that's missing is made when first needed. Tasks
+# the mirror made earlier are moved in too while nobody has filed or worked
+# on them (still in "Untitled section", nothing filled in by hand).
 SECTION_MIRRORS: list[dict] = [
     {
         "section": "WordPress",
