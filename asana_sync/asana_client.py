@@ -165,6 +165,22 @@ class AsanaClient:
         ]
         return self._batch(labeled, "section move(s)")
 
+    def batch_create_tasks(self, project_gid: str, tasks: list[tuple[str, dict]],
+                           section_gid: str | None = None) -> int:
+        """Create plain tasks via /batch: [(name, custom_fields), ...] in
+        project_gid, inside section_gid when given. Returns how many were
+        created."""
+        labeled = []
+        for name, custom_fields in tasks:
+            data: dict[str, Any] = {"name": name, "projects": [project_gid]}
+            if custom_fields:
+                data["custom_fields"] = custom_fields
+            if section_gid:
+                data["memberships"] = [{"project": project_gid, "section": section_gid}]
+            labeled.append((name, {"relative_path": "/tasks", "method": "post",
+                                   "data": data}))
+        return self._batch(labeled, "task creation(s)")
+
     # ---- project resolution ---------------------------------------------
     def resolve_project(self, *, project_gid: str | None, project_name: str,
                         workspace_gid: str | None) -> dict:
@@ -317,6 +333,7 @@ class AsanaClient:
         return self._paginate(
             f"/projects/{project_gid}/tasks",
             {"opt_fields": "name,resource_subtype,completed,"
+                           "custom_fields.gid,"
                            "custom_fields.name,custom_fields.display_value,"
                            "custom_fields.enum_value.name,custom_fields.number_value,"
                            "custom_fields.text_value,"

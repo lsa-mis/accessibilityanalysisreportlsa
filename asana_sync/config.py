@@ -111,6 +111,30 @@ DSRSE_TAGS = {"rse", "wp-digitalscholarship", "omeka"}
 DSRSE_URL_FIELD = _env_str("DSRSE_URL_FIELD", "Public URL")
 
 # --------------------------------------------------------------------------
+# Section mirrors (asana_sync/section_mirror.py), run right after the
+# inventory sync in .github/workflows/sync-asana.yml. Each entry copies the
+# open tasks in one inventory-board section into another project:
+#   * a task already there for the same URL gets ONLY TARGET_PCT_FIELD and
+#     PAGES_FIELD updated, every other column is left alone;
+#   * a site with no task there gets a new one.
+# Never deletes, completes, moves or renames tasks, never adds fields or
+# sections, and never writes to the inventory board.
+# --------------------------------------------------------------------------
+SECTION_MIRRORS: list[dict] = [
+    {
+        "section": "WordPress",
+        # Repo variable WORDPRESS_SITES_ASANA_BOARD holds the project id.
+        "project_gid": _env_str("WORDPRESS_SITES_ASANA_BOARD", "1220680644704927"),
+        # Optional: name of the section in that project new tasks go into.
+        # Blank = wherever Asana puts a new task by default.
+        "new_task_section": _env_str("WORDPRESS_MIRROR_SECTION", ""),
+    },
+]
+# Backstop on tasks created per mirror per run. The first WordPress run
+# creates about 1,100; later runs only add sites new to the section.
+MIRROR_MAX_CREATES = _env_int("MIRROR_MAX_CREATES", 1500)
+
+# --------------------------------------------------------------------------
 # Sections — created if missing, in this order. Each section lists the tags
 # that route a site to it (case-insensitive, 'tag:' prefix stripped). A
 # section may also list "prefix" matchers (e.g. 'wp-' catches WP-Sites,
