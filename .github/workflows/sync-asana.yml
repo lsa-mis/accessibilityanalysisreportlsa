@@ -5,7 +5,8 @@ name: Sync Siteimprove → Asana
 # Siteimprove data to the Asana board. Reads data/sites.json and
 # data/site-tags.csv straight from the checkout — no URLs, no Pages-deploy
 # race. Also runnable on demand from the Actions tab. A second step then
-# mirrors the board's WordPress section into the WordPress project.
+# mirrors the board's WordPress, Courses Site and Infrastructure sections
+# into the team projects.
 on:
   workflow_run:
     workflows: ["Refresh Siteimprove data"]
@@ -77,10 +78,11 @@ jobs:
           # data/sites.json + data/site-tags.csv from this checkout.
         run: python -m asana_sync.sync
 
-      # Then mirror the inventory board's WordPress section into the WordPress
-      # project (asana_sync/section_mirror.py), reading the board the step
-      # above just updated. A manual run uses the Dry run checkbox; a chained
-      # run stays dry until the MIRROR_DRY_RUN repo variable is 'false'.
+      # Then mirror inventory board sections into the team projects
+      # (asana_sync/section_mirror.py): WordPress, Courses Site and
+      # Infrastructure, reading the board the step above just updated. A
+      # manual run uses the Dry run checkbox; a chained run stays dry until the
+      # MIRROR_DRY_RUN repo variable is 'false'.
       - name: Resolve mirror dry-run flag
         id: mirror_flags
         run: |
@@ -90,15 +92,21 @@ jobs:
             echo "dry_run=${{ vars.MIRROR_DRY_RUN || 'true' }}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Mirror WordPress section → WordPress project
+      - name: Mirror sections into team projects
         env:
           ASANA_TOKEN: ${{ secrets.ASANA_TOKEN }}
           DRY_RUN: ${{ steps.mirror_flags.outputs.dry_run }}
+          # Print warnings in order with each project's own log lines.
+          PYTHONUNBUFFERED: "1"
           ASANA_PROJECT_GID: ${{ vars.ASANA_PROJECT_GID }}
           ASANA_WORKSPACE_GID: ${{ vars.ASANA_WORKSPACE_GID }}
           ASANA_PROJECT_NAME: ${{ vars.ASANA_PROJECT_NAME }}
           TARGET_PCT_FIELD: ${{ vars.TARGET_PCT_FIELD }}
           WORDPRESS_SITES_ASANA_BOARD: ${{ vars.WORDPRESS_SITES_ASANA_BOARD }}
           WORDPRESS_MIRROR_SECTION: ${{ vars.WORDPRESS_MIRROR_SECTION }}
+          WP_COURSES_ASANA_BOARD: ${{ vars.WP_COURSES_ASANA_BOARD }}
+          WP_COURSES_MIRROR_SECTION: ${{ vars.WP_COURSES_MIRROR_SECTION }}
+          INFRA_CPANEL_OPENSHIFT: ${{ vars.INFRA_CPANEL_OPENSHIFT }}
+          INFRA_MIRROR_SECTION: ${{ vars.INFRA_MIRROR_SECTION }}
           MIRROR_MAX_CREATES: ${{ vars.MIRROR_MAX_CREATES || '1500' }}
         run: python -m asana_sync.section_mirror
