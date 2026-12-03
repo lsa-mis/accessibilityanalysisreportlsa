@@ -25,8 +25,11 @@ WP_FIELDS = {TARGET: {"gid": "F-wp-target", "type": "number"},
              "Status": {"gid": "F-wp-status", "type": "enum"}}
 
 
-def cf(gid, number=None, text=None):
-    return {"gid": gid, "number_value": number, "text_value": text}
+def cf(gid, number=None, text=None, display=None):
+    """A task's custom field as Asana returns it; display_value is set
+    whenever the field holds anything."""
+    shown = display or text or (None if number is None else str(number))
+    return {"gid": gid, "number_value": number, "text_value": text, "display_value": shown}
 
 
 def inventory_task(gid, url, target=None, pages=None, section="S-wordpress", completed=False,
@@ -53,6 +56,7 @@ class FakeAsana:
         self.inv_fields = INV_FIELDS if inv_fields is None else inv_fields
         self.dry_run = dry_run
         self.updates, self.creates = [], []
+        self.sections_made, self.moves = [], []
 
     def resolve_project(self, *, project_gid, project_name, workspace_gid):
         return {"gid": project_gid, "name": "Inventory" if project_gid == INV else "WordPress"}
@@ -74,8 +78,17 @@ class FakeAsana:
         self.creates.extend((project_gid, name, fields, section_gid) for name, fields in tasks)
         return len(tasks)
 
+    def create_section(self, project_gid, name):
+        # Like AsanaClient: a dry run only logs it, so there's no gid back.
+        self.sections_made.append((project_gid, name))
+        return None if self.dry_run else "S-made"
 
-DS_RSE = {"name": "DS/RSE", "tags": ["rse", "wp-digitalscholarship", "omeka"],
+    def batch_move_tasks(self, moves):
+        self.moves.extend(moves)
+        return len(moves)
+
+
+DS_RSE ={"name": "DS/RSE", "tags": ["rse", "wp-digitalscholarship", "omeka"],
           "project_gid": WP, "new_task_section": ""}
 
 
@@ -382,6 +395,100 @@ class TaggedMirrorTest(unittest.TestCase):
                                           "F-wp-url": "https://rse.lsa.umich.edu/"}, None)])
 
 
+DS_FIELDS = {TARGET: {"gid": "F-wp-target", "type": "number"},
+             PAGES: {"gid": "F-wp-pages", "type": "number"},
+             "public url": {"gid": "F-wp-url", "type": "text"},
+             "DS/RSE Status": {"gid": "F-wp-status", "type": "enum"}}
+UNCATEGORIZED = "Uncategorized sites (Siteimprove)"
+
+
+def rse_site(gid, url):
+    return inventory_task(gid, url, target=95, pages=10, section="S-rse", tags="RSE")
+
+
+def ds_board_task(gid, name, url=None, status=None):
+    """A DS/RSE board task whose numbers are already current (95 / 10)."""
+    return {"gid": gid, "name": name, "completed": False,
+            "custom_fields": [cf("F-wp-target", 95), cf("F-wp-pages", 10),
+                              cf("F-wp-url", text=url), cf("F-wp-status", display=status)]}
+
+
+class NewTaskSectionTest(unittest.TestCase):
+    def run_ds(self, fake, section=UNCATEGORIZED):
+        return run_mirror(fake, entry={**DS_RSE, "new_task_section": section})
+
+    def test_section_name_matches_in_any_letter_case(self):
+        fake = FakeAsana(
+            inventory=[inventory_task("I1", "https://b.lsa.umich.edu/", target=95.5, pages=3)],
+            wordpress=[])
+        run_mirror(fake, new_task_section=" intake ")
+        self.assertEqual(fake.creates[0][3], "S-intake")
+        self.assertEqual(fake.sections_made, [])
+
+    def test_missing_section_is_made_and_new_tasks_go_in_it(self):
+        fake = FakeAsana(inventory=[rse_site("I1", "https://rse.lsa.umich.edu/")],
+                         wordpress=[], wp_fields=DS_FIELDS)
+        self.run_ds(fake)
+        self.assertEqual(fake.sections_made, [(WP, UNCATEGORIZED)])
+        self.assertEqual([(name, section) for _p, name, _f, section in fake.creates],
+                         [("https://rse.lsa.umich.edu/", "S-made")])
+
+    def test_section_is_not_made_when_nothing_goes_in_it(self):
+        fake = FakeAsana(
+            inventory=[rse_site("I1", "https://rse.lsa.umich.edu/")],
+            wordpress=[ds_board_task("W1", "RSE site - a11y", url="https://rse.lsa.umich.edu/")],
+            wp_fields=DS_FIELDS)
+        self.run_ds(fake)
+        self.assertEqual((fake.sections_made, fake.moves, fake.creates), ([], [], []))
+
+    def test_run_that_makes_the_section_moves_in_tasks_the_mirror_made_earlier(self):
+        urls = ["https://a.lsa.umich.edu/", "https://b.lsa.umich.edu/",
+                "https://c.lsa.umich.edu/", "https://d.lsa.umich.edu/"]
+        board = [
+            # Made by the mirror before the section existed: named by the URL,
+            # the same URL in public url, nothing else filled in.
+            ds_board_task("W1", urls[0], url=urls[0]),
+            # Made by hand: named after the site.
+            ds_board_task("W2", "Site B - a11y", url=urls[1]),
+            # Named by the URL, but someone has filled in another column.
+            ds_board_task("W3", urls[2], url=urls[2], status="In progress"),
+            # Named by the URL, but public url holds the URL written another way.
+            ds_board_task("W4", urls[3], url="d.lsa.umich.edu"),
+        ]
+        fake = FakeAsana(inventory=[rse_site(f"I{i}", u) for i, u in enumerate(urls)],
+                         wordpress=board, wp_fields=DS_FIELDS)
+        out = self.run_ds(fake)
+        self.assertEqual(fake.sections_made, [(WP, UNCATEGORIZED)])
+        self.assertEqual(fake.moves, [("W1", urls[0], "S-made")])
+        self.assertEqual((fake.updates, fake.creates), ([], []))
+        self.assertIn("moved-into-section=1", out)
+
+    def test_nothing_is_moved_once_the_section_is_there(self):
+        url = "https://a.lsa.umich.edu/"
+        fake = FakeAsana(inventory=[rse_site("I1", url)],
+                         wordpress=[ds_board_task("W1", url, url=url)], wp_fields=DS_FIELDS)
+        self.run_ds(fake, section="Intake")
+        self.assertEqual((fake.sections_made, fake.moves), ([], []))
+
+    def test_dry_run_only_previews_the_section(self):
+        fake = FakeAsana(inventory=[rse_site("I1", "https://rse.lsa.umich.edu/")],
+                         wordpress=[], wp_fields=DS_FIELDS, dry_run=True)
+        out = self.run_ds(fake)
+        self.assertIn("not there yet; made when first needed", out)
+        self.assertEqual(len(fake.creates), 1)
+
+    def test_live_run_stops_before_making_tasks_when_the_section_cant_be_made(self):
+        class NoSection(FakeAsana):
+            def create_section(self, project_gid, name):
+                return None
+
+        fake = NoSection(inventory=[rse_site("I1", "https://rse.lsa.umich.edu/")],
+                         wordpress=[], wp_fields=DS_FIELDS)
+        with self.assertRaises(mirror.MirrorStop):
+            self.run_ds(fake)
+        self.assertEqual((fake.creates, fake.moves), ([], []))
+
+
 class MirrorConfigTest(unittest.TestCase):
     def test_each_mirror_reads_its_own_repo_variable(self):
         expected = {"WordPress": ("WORDPRESS_SITES_ASANA_BOARD", "1220680644704927"),
@@ -406,6 +513,12 @@ class MirrorConfigTest(unittest.TestCase):
         self.assertEqual(sorted(ds_rse["tags"]), ["omeka", "rse", "wp-digitalscholarship"])
         self.assertNotIn("section", ds_rse)
 
+    def test_new_ds_rse_tasks_go_to_the_uncategorized_section(self):
+        ds_rse = next(m for m in config.SECTION_MIRRORS if mirror.mirror_name(m) == "DS/RSE")
+        self.assertEqual(ds_rse["new_task_section"],
+                         (os.environ.get("DS_RSE_MIRROR_SECTION") or "").strip()
+                         or "Uncategorized sites (Siteimprove)")
+
 
 class BatchCreateTest(unittest.TestCase):
     def test_creates_tasks_through_the_batch_api(self):
@@ -420,6 +533,16 @@ class BatchCreateTest(unittest.TestCase):
             "data": {"name": "https://b.lsa.umich.edu/", "projects": ["P"],
                      "custom_fields": {"F": 1},
                      "memberships": [{"project": "P", "section": "S"}]}}]})
+
+    def test_moves_tasks_through_the_batch_api(self):
+        client = AsanaClient("token", dry_run=False, write_delay=0)
+        reply = {"data": [{"status_code": 200}]}
+        with patch.object(client, "_request", return_value=reply) as request, \
+                redirect_stdout(io.StringIO()):
+            moved = client.batch_move_tasks([("T1", "https://b.lsa.umich.edu/", "S")])
+        self.assertEqual(moved, 1)
+        request.assert_called_once_with("POST", "/batch", {"actions": [{
+            "relative_path": "/sections/S/addTask", "method": "post", "data": {"task": "T1"}}]})
 
     def test_dry_run_sends_nothing(self):
         client = AsanaClient("token", dry_run=True, write_delay=0)

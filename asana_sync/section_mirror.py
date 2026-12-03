@@ -21,13 +21,18 @@ mirror; the others still run and the step then exits non-zero.
   * Not matched: create a task named like the inventory task, with those two
     values, plus its URL in the project's URL column when there is exactly
     one column named like "url" (or "website"). "Link" columns are never
-    filled.
+    filled. When the entry names a new-task section (DS/RSE: "Uncategorized
+    sites (Siteimprove)"), new tasks go there; the section is made when it's
+    missing, and that run also moves into it the tasks this mirror made
+    before it existed (named by the site's URL, that URL in the URL column,
+    nothing in any other column).
   * Any other task in the project whose URL is a site on the inventory board
     (outside this section or these tags) gets that site's two numbers the
     same way, but no new tasks are made for such sites.
 
-Never deletes, completes, moves or renames tasks, never adds fields or
-sections, and never writes to the inventory board. Tasks whose URL isn't on
+Never deletes, completes or renames tasks, never adds fields, never moves a
+task or adds a section except as above, and never writes to the inventory
+board. Tasks whose URL isn't on
 the inventory board, tasks with no URL at all, and tasks carrying the URLs
 of two different sites are listed in the log and left alone. If the target
 project has plenty of tasks but none carries a URL, a live run stops before
@@ -225,12 +230,17 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
     if url_column_gid:
         print(f"  new tasks get their URL in: {fillable[0]!r}")
 
+    # Where new tasks go. A named section that isn't there yet is made when
+    # first needed, and the run that makes it also moves in the tasks this
+    # mirror made before it existed (see made_by_mirror).
+    new_section = (mirror.get("new_task_section") or "").strip()
     new_section_gid = None
-    if mirror.get("new_task_section"):
-        new_section_gid = asana.section_map(target_gid).get(mirror["new_task_section"])
-        if not new_section_gid:
-            print(f"  ⚠ no section {mirror['new_task_section']!r} in this project; new tasks "
-                  f"go where Asana puts them by default", file=sys.stderr)
+    if new_section:
+        sections = {n.strip().casefold(): g for n, g in asana.section_map(target_gid).items()}
+        new_section_gid = sections.get(new_section.casefold())
+        print(f"  new tasks go in section: {new_section!r}"
+              + ("" if new_section_gid else " (not there yet; made when first needed)"))
+    gather_earlier = bool(new_section and not new_section_gid and url_column_gid)
 
     target_tasks = asana.list_tasks(target_gid)
     target_by_key: dict[str, dict[str, dict]] = defaultdict(dict)
@@ -295,6 +305,24 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         else:
             in_sync += 1
 
+    def made_by_mirror(task: dict, group: list[dict]) -> bool:
+        """True for a task shaped exactly like the ones this mirror makes:
+        named by the site's URL as on the inventory board, that URL in the
+        URL column, and nothing in any other column. A task someone made or
+        filled in by hand has something more."""
+        name = (task.get("name") or "").strip()
+        if task.get("completed") or not name or not url_column_gid:
+            return False
+        if name not in {(t.get("name") or "").strip() for t in group}:
+            return False
+        if (_field(task, url_column_gid).get("text_value") or "").strip() != name:
+            return False
+        ours = {*writable.values(), url_column_gid}
+        return not any(cf.get("display_value") for cf in task.get("custom_fields") or []
+                       if cf.get("gid") not in ours)
+
+    moves: list[dict] = []  # tasks this mirror made earlier, for the new section
+
     # This board's own sites: update every task they have here, or create one.
     for key, group in sorted(by_key.items()):
         want = agreed_values(key, group)
@@ -314,6 +342,8 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
                       f"gets the numbers", file=sys.stderr)
             for task in usable:
                 queue_update(task, want)
+                if gather_earlier and made_by_mirror(task, group):
+                    moves.append(task)
             continue
         if len(creates) >= config.MIRROR_MAX_CREATES:
             capped += 1
@@ -350,6 +380,8 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         print(f"  ~ {label}")
     for (name, _fields), note in zip(creates, create_notes):
         print(f"  + {name}  [{note}]")
+    for task in moves:
+        print(f"  → {task.get('name')}  [made by this mirror earlier; moves into {new_section!r}]")
     if other_sites:
         print(f"  {other_sites} task(s) are for sites on the inventory board that aren't "
               f"{picked_by}; they get the two numbers too")
@@ -366,10 +398,18 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         print(f"  ⚠ {msg} A live run would stop here without writing.", file=sys.stderr)
 
     updated = asana.batch_update_tasks(updates) if updates else 0
+    if new_section and not new_section_gid and (creates or moves):
+        new_section_gid = asana.create_section(target_gid, new_section)
+        if not new_section_gid and not asana.dry_run:
+            raise MirrorStop(f"couldn't make section {new_section!r}; no tasks were made or "
+                             f"moved (the numbers were written).")
+    moved = (asana.batch_move_tasks([(t["gid"], t.get("name") or t["gid"], new_section_gid)
+                                     for t in moves]) if moves else 0)
     created = (asana.batch_create_tasks(target_gid, creates, new_section_gid)
                if creates else 0)
     print(f"  Done. matched={matched} matched-other-sites={other_sites} updated={updated} "
-          f"already-current={in_sync} created={created} skipped-ambiguous={ambiguous}"
+          f"already-current={in_sync} created={created} moved-into-section={moved} "
+          f"skipped-ambiguous={ambiguous}"
           + (f" not-created(cap {config.MIRROR_MAX_CREATES})={capped}" if capped else "")
           + ("  (dry run — nothing written)" if asana.dry_run else ""))
 

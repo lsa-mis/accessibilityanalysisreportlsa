@@ -107,13 +107,16 @@ ASANA_TOKEN = os.environ.get("ASANA_TOKEN", "").strip()
 #   * a task already there for the same URL gets ONLY TARGET_PCT_FIELD and
 #     PAGES_FIELD updated, every other column is left alone;
 #   * a site with no task there gets a new one.
-# Never deletes, completes, moves or renames tasks, never adds fields or
-# sections, and never writes to the inventory board.
+# Never deletes, completes or renames tasks, never adds fields, and never
+# writes to the inventory board. It adds a section and moves tasks only as
+# described for "new_task_section" below.
 # --------------------------------------------------------------------------
 #
 # Each project id comes from a repo variable (falling back to the id it held
 # when added). "new_task_section" optionally names the section of that
-# project new tasks go into; blank = wherever Asana puts a new task.
+# project new tasks go into (any letter case); blank = wherever Asana puts a
+# new task. A named section that's missing is made when first needed, and
+# that run also moves in the tasks the mirror made before it existed.
 SECTION_MIRRORS: list[dict] = [
     {
         "section": "WordPress",
@@ -136,7 +139,9 @@ SECTION_MIRRORS: list[dict] = [
         "name": "DS/RSE",
         "tags": ["rse", "wp-digitalscholarship", "omeka"],
         "project_gid": _env_str("DS_RSE_ASANA_BOARD", "1221135212959601"),
-        "new_task_section": _env_str("DS_RSE_MIRROR_SECTION", ""),
+        # Sites the board doesn't have yet wait here until someone files them.
+        "new_task_section": _env_str("DS_RSE_MIRROR_SECTION",
+                                     "Uncategorized sites (Siteimprove)"),
     },
 ]
 # Backstop on tasks created per mirror per run. A first run creates one task
