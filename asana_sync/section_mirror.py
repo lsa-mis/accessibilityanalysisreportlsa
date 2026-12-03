@@ -1,14 +1,17 @@
 """
 Inventory board sections → other Asana projects.
 
-Runs right after the inventory sync (.github/workflows/sync-asana.yml). For
-each entry in config.SECTION_MIRRORS (WordPress → the WP sites project,
-Courses Site → the WP courses project, Infrastructure → the cPanel/OpenShift
-project). A problem with one project (no access, missing columns, …) stops
-only that mirror; the others still run and the step then exits non-zero.
+Runs right after the inventory sync (.github/workflows/sync-asana.yml), once
+per entry in config.SECTION_MIRRORS: the WordPress, Courses Site and
+Infrastructure sections each go to their team project, and DS/RSE sites go to
+the DS/RSE board. DS/RSE sites sit in several sections, so that entry picks
+tasks by tag (the inventory board's Siteimprove Tags column) instead. A
+problem with one project (no access, missing columns, …) stops only that
+mirror; the others still run and the step then exits non-zero.
 
-  * Take the OPEN tasks in that section of the inventory board, with the
-    Siteimprove Target % and Number of Pages the inventory sync keeps on them.
+  * Take the OPEN inventory-board tasks in that section (or with one of those
+    tags), with the Siteimprove Target % and Number of Pages the inventory
+    sync keeps on them.
   * Match each to the target project's task for the same URL: the URL in the
     task name, or in a text column whose name contains "url", "website" or
     "link" (scheme, www and trailing slash ignored). A URL on more than one
@@ -16,11 +19,13 @@ only that mirror; the others still run and the step then exits non-zero.
   * Matched: write ONLY Target % and Number of Pages, only when the value
     changed, and never blank a value out. No other column is touched.
   * Not matched: create a task named like the inventory task, with those two
-    values (plus the URL column, when the project has exactly one).
+    values, plus its URL in the project's URL column when there is exactly
+    one column named like "url" (or "website"). "Link" columns are never
+    filled.
 
 Never deletes, completes, moves or renames tasks, never adds fields or
 sections, and never writes to the inventory board. Target tasks whose site
-isn't in the section are only listed in the log. If the target project has
+isn't picked are only listed in the log. If the target project has
 plenty of tasks but none carries a URL, a live run stops before writing
 rather than create duplicates.
 
@@ -99,12 +104,29 @@ def _fmt(v: float | None) -> str:
     return "blank" if v is None else str(_num(round(v, 2)))
 
 
+def mirror_name(mirror: dict) -> str:
+    return mirror.get("name") or mirror["section"]
+
+
+def _tag_set(text: str | None) -> set[str]:
+    """Siteimprove Tags column value -> lowercased labels:
+    'LSA, RSE, WP' -> {'lsa', 'rse', 'wp'}."""
+    return {part.strip().lower() for part in (text or "").split(",") if part.strip()}
+
+
 def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
-    section_name, target_gid = mirror["section"], mirror["project_gid"]
+    target_gid = mirror["project_gid"]
+    section_name = mirror.get("section")
+    tags = {t.lower() for t in mirror.get("tags") or []}
+    picked_by = (f"in the {section_name!r} section" if section_name
+                 else f"tagged {', '.join(sorted(tags))}")
     value_fields = (config.TARGET_PCT_FIELD, config.PAGES_FIELD)
-    print(f"\n{section_name} section → project {target_gid}")
+    title = (f"{section_name} section" if section_name
+             else f"{mirror_name(mirror)} sites ({picked_by})")
+    print(f"\n{title} → project {target_gid}")
     if target_gid == inventory["gid"]:
-        raise MirrorStop(f"refusing to mirror {section_name!r} into the inventory board itself.")
+        raise MirrorStop(f"refusing to mirror {mirror_name(mirror)!r} into the inventory board "
+                         f"itself.")
 
     # Target project first, so a missing permission fails fast. Its columns
     # decide what can be written and matched on.
@@ -132,20 +154,33 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         raise MirrorStop(f"project {target_gid} has no number column named "
                          f"{' or '.join(map(repr, value_fields))}; nothing to mirror.")
 
-    # Source: the open tasks in that section of the inventory board.
+    # Source: the open inventory-board tasks in that section, or with one of
+    # those tags in the Siteimprove Tags column.
     inv_fields = asana.custom_field_map(inventory["gid"])
     inv_gids = {name: (inv_fields.get(name) or {}).get("gid") for name in value_fields}
     for name, gid in inv_gids.items():
         if not gid:
             print(f"  ⚠ no {name!r} column on the inventory board; nothing to copy for it",
                   file=sys.stderr)
-    section_gid = asana.section_map(inventory["gid"]).get(section_name)
-    if not section_gid:
-        raise MirrorStop(f"no {section_name!r} section on the inventory board.")
+    if section_name:
+        section_gid = asana.section_map(inventory["gid"]).get(section_name)
+        if not section_gid:
+            raise MirrorStop(f"no {section_name!r} section on the inventory board.")
+
+        def picked(task: dict) -> bool:
+            return any((m.get("section") or {}).get("gid") == section_gid
+                       for m in task.get("memberships") or [])
+    else:
+        tags_gid = (inv_fields.get(config.TAGS_FIELD) or {}).get("gid")
+        if not tags or not tags_gid:
+            raise MirrorStop(f"no tags, or no {config.TAGS_FIELD!r} column on the inventory "
+                             f"board, to pick sites by.")
+
+        def picked(task: dict) -> bool:
+            return bool(_tag_set(_field(task, tags_gid).get("text_value")) & tags)
+
     source = [t for t in asana.list_tasks(inventory["gid"])
-              if not t.get("completed")
-              and any((m.get("section") or {}).get("gid") == section_gid
-                      for m in t.get("memberships") or [])]
+              if not t.get("completed") and picked(t)]
     by_key: dict[str, list[dict]] = defaultdict(list)
     no_url = 0
     for t in source:
@@ -154,13 +189,19 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
             by_key[key].append(t)
         else:
             no_url += 1
-    print(f"  {len(source)} open task(s) in the inventory board's {section_name!r} section "
+    print(f"  {len(source)} open task(s) on the inventory board {picked_by} "
           f"({len(by_key)} URL(s); {no_url} without a URL in the name, skipped)")
 
     columns = url_columns(field_map)
     column_gids = [field_map[c]["gid"] for c in columns]
-    url_column_gid = column_gids[0] if len(column_gids) == 1 else None
     print("  matching on: task name" + "".join(f", {c!r}" for c in columns))
+    # Where a new task gets its URL: the one column named like "url" (else
+    # "website"). Never a "link" column, which may hold some other link.
+    fillable = ([c for c in columns if "url" in c.lower()]
+                or [c for c in columns if "website" in c.lower()])
+    url_column_gid = field_map[fillable[0]]["gid"] if len(fillable) == 1 else None
+    if url_column_gid:
+        print(f"  new tasks get their URL in: {fillable[0]!r}")
 
     new_section_gid = None
     if mirror.get("new_task_section"):
@@ -248,8 +289,8 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
              and task_keys(t, column_gids)
              and not task_keys(t, column_gids) & source_keys]
     if stray:
-        print(f"  {len(stray)} open task(s) in the project for sites not in the "
-              f"{section_name!r} section (left as they are):")
+        print(f"  {len(stray)} open task(s) in the project for sites not {picked_by} "
+              f"(left as they are):")
         for n in stray[:15]:
             print(f"      {n}")
         if len(stray) > 15:
@@ -284,8 +325,8 @@ def main() -> None:
         try:
             mirror_section(asana, inventory, mirror)
         except (MirrorStop, AsanaError) as exc:
-            stopped.append(mirror["section"])
-            print(f"  ✗ {mirror['section']} mirror stopped: {exc}", file=sys.stderr)
+            stopped.append(mirror_name(mirror))
+            print(f"  ✗ {mirror_name(mirror)} mirror stopped: {exc}", file=sys.stderr)
     if stopped:
         sys.exit(f"{len(stopped)} of {len(config.SECTION_MIRRORS)} mirror(s) stopped: "
                  f"{', '.join(stopped)} (see above). The others ran.")

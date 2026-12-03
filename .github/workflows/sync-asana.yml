@@ -5,8 +5,8 @@ name: Sync Siteimprove → Asana
 # Siteimprove data to the Asana board. Reads data/sites.json and
 # data/site-tags.csv straight from the checkout — no URLs, no Pages-deploy
 # race. Also runnable on demand from the Actions tab. A second step then
-# mirrors the board's WordPress, Courses Site and Infrastructure sections
-# into the team projects.
+# mirrors the board's WordPress, Courses Site and Infrastructure sections,
+# and its DS/RSE-tagged sites, into the team projects.
 on:
   workflow_run:
     workflows: ["Refresh Siteimprove data"]
@@ -78,11 +78,11 @@ jobs:
           # data/sites.json + data/site-tags.csv from this checkout.
         run: python -m asana_sync.sync
 
-      # Then mirror inventory board sections into the team projects
-      # (asana_sync/section_mirror.py): WordPress, Courses Site and
-      # Infrastructure, reading the board the step above just updated. A
-      # manual run uses the Dry run checkbox; a chained run stays dry until the
-      # MIRROR_DRY_RUN repo variable is 'false'.
+      # Then mirror the inventory board into the team projects
+      # (asana_sync/section_mirror.py): the WordPress, Courses Site and
+      # Infrastructure sections, plus DS/RSE-tagged sites, reading the board
+      # the step above just updated. A manual run uses the Dry run checkbox; a
+      # chained run stays dry until the MIRROR_DRY_RUN repo variable is 'false'.
       - name: Resolve mirror dry-run flag
         id: mirror_flags
         run: |
@@ -108,5 +108,7 @@ jobs:
           WP_COURSES_MIRROR_SECTION: ${{ vars.WP_COURSES_MIRROR_SECTION }}
           INFRA_CPANEL_OPENSHIFT: ${{ vars.INFRA_CPANEL_OPENSHIFT }}
           INFRA_MIRROR_SECTION: ${{ vars.INFRA_MIRROR_SECTION }}
+          DS_RSE_ASANA_BOARD: ${{ vars.DS_RSE_ASANA_BOARD }}
+          DS_RSE_MIRROR_SECTION: ${{ vars.DS_RSE_MIRROR_SECTION }}
           MIRROR_MAX_CREATES: ${{ vars.MIRROR_MAX_CREATES || '1500' }}
         run: python -m asana_sync.section_mirror

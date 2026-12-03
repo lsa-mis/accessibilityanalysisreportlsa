@@ -100,20 +100,10 @@ ASANA_WORKSPACE_GID = os.environ.get("ASANA_WORKSPACE_GID", "").strip() or None
 ASANA_TOKEN = os.environ.get("ASANA_TOKEN", "").strip()
 
 # --------------------------------------------------------------------------
-# DS/RSE a11y board — a second, narrower target (asana_sync/dsrse_sync.py),
-# run manually via .github/workflows/sync-asana-dsrse.yml. Only sites
-# carrying one of DSRSE_TAGS are considered. Update-only: each is matched to
-# the task whose URL column (DSRSE_URL_FIELD) holds the same URL, and only
-# TARGET_PCT_FIELD is written. No tasks, fields or sections are ever created.
-# --------------------------------------------------------------------------
-DSRSE_PROJECT_GID = _env_str("DSRSE_PROJECT_GID", "1219897101076354")
-DSRSE_TAGS = {"rse", "wp-digitalscholarship", "omeka"}
-DSRSE_URL_FIELD = _env_str("DSRSE_URL_FIELD", "Public URL")
-
-# --------------------------------------------------------------------------
 # Section mirrors (asana_sync/section_mirror.py), run right after the
-# inventory sync in .github/workflows/sync-asana.yml. Each entry copies the
-# open tasks in one inventory-board section into another project:
+# inventory sync in .github/workflows/sync-asana.yml. Each entry copies open
+# inventory-board tasks into another project, picked either by "section" or
+# by "tags" (any of them in the task's TAGS_FIELD column):
 #   * a task already there for the same URL gets ONLY TARGET_PCT_FIELD and
 #     PAGES_FIELD updated, every other column is left alone;
 #   * a site with no task there gets a new one.
@@ -139,6 +129,14 @@ SECTION_MIRRORS: list[dict] = [
         "section": "Infrastructure",
         "project_gid": _env_str("INFRA_CPANEL_OPENSHIFT", "1217881743396130"),
         "new_task_section": _env_str("INFRA_MIRROR_SECTION", ""),
+    },
+    {
+        # Picked by tag, not section: DS/RSE sites sit in several sections
+        # (RSE; WordPress for WP-DigitalScholarship; Omeka).
+        "name": "DS/RSE",
+        "tags": ["rse", "wp-digitalscholarship", "omeka"],
+        "project_gid": _env_str("DS_RSE_ASANA_BOARD", "1221134297514775"),
+        "new_task_section": _env_str("DS_RSE_MIRROR_SECTION", ""),
     },
 ]
 # Backstop on tasks created per mirror per run. A first run creates one task
