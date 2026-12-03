@@ -650,9 +650,41 @@ class BatchCreateTest(unittest.TestCase):
 
     def test_moves_still_failing_after_two_retries_are_reported(self):
         moved, sent, err = self.send(lambda c: c.batch_move_tasks([("T1", "a", "S")]),
-                                     [{"data": [{"status_code": 429}]}] * 3)
+                                     [{"data": [{"status_code": 503}]}] * 3)
         self.assertEqual((moved, len(sent)), (0, 3))
+        self.assertIn("! batch item failed (503) for 'a'", err)
+
+    def test_rate_limited_actions_are_sent_again_in_every_kind_of_batch(self):
+        # A 429 means Asana didn't act on the action, so even a create is safe.
+        batches = {
+            "updates": lambda c: c.batch_update_tasks([("T1", "a", {}), ("T2", "b", {})]),
+            "creates": lambda c: c.batch_create_tasks("P", [("a", {}), ("b", {})]),
+            "moves": lambda c: c.batch_move_tasks([("T1", "a", "S"), ("T2", "b", "S")]),
+        }
+        for kind, call in batches.items():
+            with self.subTest(batch=kind):
+                done, sent, _err = self.send(
+                    call, [{"data": [{"status_code": 200}, {"status_code": 429}]},
+                           {"data": [{"status_code": 200}]}])
+                self.assertEqual(done, 2)
+                self.assertEqual(len(sent), 2)
+                self.assertEqual(sent[1], sent[0][1:])  # only the rate-limited one again
+
+    def test_a_rate_limited_action_gets_three_more_tries(self):
+        created, sent, err = self.send(lambda c: c.batch_create_tasks("P", [("a", {})]),
+                                       [{"data": [{"status_code": 429}]}] * 4)
+        self.assertEqual((created, len(sent)), (0, 4))
         self.assertIn("! batch item failed (429) for 'a'", err)
+
+    def test_a_rate_limited_action_waits_as_long_as_asana_asks(self):
+        client = AsanaClient("token", dry_run=False, write_delay=0)
+        limited = {"status_code": 429, "headers": {"Retry-After": "30"}}
+        with patch.object(client, "_request",
+                          side_effect=[{"data": [limited]}, {"data": [{"status_code": 200}]}]), \
+                patch("asana_sync.asana_client.time.sleep") as sleep, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(client.batch_update_tasks([("T1", "a", {})]), 1)
+        sleep.assert_called_once_with(30.0)
 
     def test_a_move_asana_refuses_is_not_tried_again(self):
         moved, sent, err = self.send(lambda c: c.batch_move_tasks([("T1", "a", "S")]),

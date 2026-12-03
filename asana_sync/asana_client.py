@@ -27,6 +27,20 @@ class AsanaError(RuntimeError):
     pass
 
 
+def _retry_after(status: dict) -> float:
+    """Seconds a batch action's own Retry-After header asks to wait; 0 when
+    it gives none."""
+    headers = status.get("headers")
+    if isinstance(headers, dict):
+        for name, value in headers.items():
+            if str(name).lower() == "retry-after":
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    return 0.0
+    return 0.0
+
+
 class AsanaClient:
     def __init__(self, token: str, dry_run: bool, write_delay: float = 0.4):
         if not token:
@@ -40,6 +54,8 @@ class AsanaClient:
     # Retries. A request that failed is sent again only when that can't do
     # anything twice:
     #   * 429 (rate limit): always. Asana turned it away without acting on it.
+    #     That holds for a whole request and for a single action inside a
+    #     batch, whatever the action (creates included).
     #   * 5xx, or a batch action with no status back: only when the request
     #     is safe to repeat. Reads and PUT updates are; so are POSTs the
     #     caller marks safe (moving tasks between sections, and batches made
@@ -131,11 +147,13 @@ class AsanaClient:
     # Asana's batch API packs up to 10 actions into one POST /batch request.
     # For a steady-state sync (~1,400 field updates) this turns ~1,400
     # round-trips into ~140, cutting the write phase from ~20 minutes to
-    # ~2. Each action still counts toward Asana's rate limit individually,
-    # but the limit (150/min free, 1500/min premium) is enforced via the
-    # existing 429 Retry-After handling in _request, so we can pace by
-    # request rather than by action.
+    # ~2. Each action still counts toward Asana's rate limit individually
+    # (150/min free, 1500/min premium). A 429 for the whole request is
+    # handled in _request; a 429 for a single action is sent again by _batch.
     BATCH_SIZE = 10
+    # More tries for a single action that Asana rate-limited (429), whatever
+    # the action, since Asana didn't act on it.
+    RATE_LIMIT_ROUNDS = 3
 
     def _batch(self, labeled_actions: list[tuple[str, dict]], what: str, *,
                safe_to_repeat: bool, retries: int = 0) -> int:
@@ -147,8 +165,9 @@ class AsanaClient:
         safe_to_repeat: whether every action can be sent twice without
         doing anything twice (updates and moves can, creates can't). It
         decides what's sent again after an error; see Retries above.
-        retries: how many more rounds to give single actions that failed
-        in a way that may be resent."""
+        retries: how many more rounds to give single actions that got a 5xx
+        or no status back, when the batch is safe to repeat. A single
+        action that got a 429 always gets RATE_LIMIT_ROUNDS more."""
         if not labeled_actions:
             return 0
         if self.dry_run:
@@ -159,8 +178,9 @@ class AsanaClient:
 
         applied = 0
         pending = list(labeled_actions)
-        for attempt in range(retries + 1):
+        for attempt in range(max(retries, self.RATE_LIMIT_ROUNDS) + 1):
             retry: list[tuple[str, dict]] = []
+            wait = 5.0 * (attempt + 1)
             total_chunks = (len(pending) + self.BATCH_SIZE - 1) // self.BATCH_SIZE
             for i in range(0, len(pending), self.BATCH_SIZE):
                 chunk = pending[i:i + self.BATCH_SIZE]
@@ -170,10 +190,15 @@ class AsanaClient:
                 self._writes += 1
                 statuses = result.get("data") or []
                 for n, (label, action) in enumerate(chunk):
-                    code = (statuses[n] if n < len(statuses) else {}).get("status_code")
+                    status = statuses[n] if n < len(statuses) else {}
+                    code = status.get("status_code")
                     if code and code < 400:
                         applied += 1
-                    elif attempt < retries and self._may_resend(code, safe_to_repeat):
+                    elif code == 429 and attempt < self.RATE_LIMIT_ROUNDS:
+                        retry.append((label, action))
+                        wait = max(wait, _retry_after(status))
+                    elif (code != 429 and attempt < retries
+                          and self._may_resend(code, safe_to_repeat)):
                         retry.append((label, action))
                     else:
                         print(f"  ! batch item failed ({code}) for {label!r}",
@@ -185,7 +210,6 @@ class AsanaClient:
                     time.sleep(self.write_delay)
             if not retry:
                 break
-            wait = 5.0 * (attempt + 1)
             print(f"  {len(retry)} {what} didn't go through; trying again in {wait:.0f}s",
                   file=sys.stderr)
             time.sleep(wait)
@@ -207,9 +231,9 @@ class AsanaClient:
         """Move tasks between sections: [(task_gid, label, section_gid), ...].
         Uses POST /sections/{gid}/addTask, which re-homes the task within the
         project (a task has one section per project, so this is a move, not
-        an add). A move is safe to repeat, so single moves that hit a rate
-        limit or a server error get two more tries before being counted as
-        failed."""
+        an add). A move is safe to repeat, so a single move that hits a
+        server error gets two more tries before being counted as failed
+        (one that hits the rate limit gets three, like any batch action)."""
         labeled = [
             (label, {"relative_path": f"/sections/{section_gid}/addTask",
                      "method": "post", "data": {"task": task_gid}})
@@ -222,7 +246,8 @@ class AsanaClient:
         """Create plain tasks via /batch: [(name, custom_fields), ...] in
         project_gid, inside section_gid when given. Returns how many were
         created. Never sent twice after a server error (see Retries above):
-        a site whose task didn't get made is made by the next run."""
+        a site whose task didn't get made is made by the next run. A create
+        Asana rate-limited is sent again, since nothing was made."""
         labeled = []
         for name, custom_fields in tasks:
             data: dict[str, Any] = {"name": name, "projects": [project_gid]}
