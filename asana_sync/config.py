@@ -135,7 +135,7 @@ SECTION_MIRRORS: list[dict] = [
         # (RSE; WordPress for WP-DigitalScholarship; Omeka).
         "name": "DS/RSE",
         "tags": ["rse", "wp-digitalscholarship", "omeka"],
-        "project_gid": _env_str("DS_RSE_ASANA_BOARD", "1221134297514775"),
+        "project_gid": _env_str("DS_RSE_ASANA_BOARD", "1221135212959601"),
         "new_task_section": _env_str("DS_RSE_MIRROR_SECTION", ""),
     },
 ]

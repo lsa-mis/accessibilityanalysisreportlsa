@@ -12,22 +12,26 @@ mirror; the others still run and the step then exits non-zero.
   * Take the OPEN inventory-board tasks in that section (or with one of those
     tags), with the Siteimprove Target % and Number of Pages the inventory
     sync keeps on them.
-  * Match each to the target project's task for the same URL: the URL in the
-    task name, or in a text column whose name contains "url", "website" or
-    "link" (scheme, www and trailing slash ignored). A URL on more than one
-    target task is logged and skipped, never guessed.
+  * Match each to the target project's task(s) for the same URL: the URL in
+    the task name, or in a text column whose name contains "url", "website"
+    or "link" (scheme, www and trailing slash ignored).
   * Matched: write ONLY Target % and Number of Pages, only when the value
-    changed, and never blank a value out. No other column is touched.
+    changed, and never blank a value out. No other column is touched. When
+    several tasks have the URL, each gets the numbers.
   * Not matched: create a task named like the inventory task, with those two
     values, plus its URL in the project's URL column when there is exactly
     one column named like "url" (or "website"). "Link" columns are never
     filled.
+  * Any other task in the project whose URL is a site on the inventory board
+    (outside this section or these tags) gets that site's two numbers the
+    same way, but no new tasks are made for such sites.
 
 Never deletes, completes, moves or renames tasks, never adds fields or
-sections, and never writes to the inventory board. Target tasks whose site
-isn't picked are only listed in the log. If the target project has
-plenty of tasks but none carries a URL, a live run stops before writing
-rather than create duplicates.
+sections, and never writes to the inventory board. Tasks whose URL isn't on
+the inventory board, tasks with no URL at all, and tasks carrying the URLs
+of two different sites are listed in the log and left alone. If the target
+project has plenty of tasks but none carries a URL, a live run stops before
+writing rather than create duplicates.
 
 Run: python -m asana_sync.section_mirror
 """
@@ -102,6 +106,16 @@ def _num(v: float) -> float | int:
 
 def _fmt(v: float | None) -> str:
     return "blank" if v is None else str(_num(round(v, 2)))
+
+
+def _print_list(title: str, names: list[str]) -> None:
+    if not names:
+        return
+    print(f"  {len(names)} {title}:")
+    for n in names[:15]:
+        print(f"      {n}")
+    if len(names) > 15:
+        print(f"      … and {len(names) - 15} more")
 
 
 def mirror_name(mirror: dict) -> str:
@@ -179,8 +193,16 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         def picked(task: dict) -> bool:
             return bool(_tag_set(_field(task, tags_gid).get("text_value")) & tags)
 
-    source = [t for t in asana.list_tasks(inventory["gid"])
-              if not t.get("completed") and picked(t)]
+    inventory_open = [t for t in asana.list_tasks(inventory["gid"]) if not t.get("completed")]
+    # Every open inventory task by URL: a task in the project for a site
+    # outside this selection still gets that site's two numbers.
+    inventory_by_key: dict[str, list[dict]] = defaultdict(list)
+    for t in inventory_open:
+        key = url_key(t.get("name"))
+        if key:
+            inventory_by_key[key].append(t)
+    inventory_keys = set(inventory_by_key)
+    source = [t for t in inventory_open if picked(t)]
     by_key: dict[str, list[dict]] = defaultdict(list)
     no_url = 0
     for t in source:
@@ -213,12 +235,21 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
     target_tasks = asana.list_tasks(target_gid)
     target_by_key: dict[str, dict[str, dict]] = defaultdict(dict)
     keyless = 0
+    keyless_open: list[str] = []
+    conflicted: set[str] = set()  # tasks carrying URLs of two different sites
     for t in target_tasks:
         keys = task_keys(t, column_gids)
         if not keys:
             keyless += 1
+            if not t.get("completed"):
+                keyless_open.append(t.get("name") or t["gid"])
         for k in keys:
             target_by_key[k][t["gid"]] = t
+        hits = sorted(keys & inventory_keys)
+        if len(hits) > 1:
+            conflicted.add(t["gid"])
+            print(f"  ⚠ {t.get('name')!r} has the URLs of {len(hits)} different sites "
+                  f"({', '.join(hits)}); left alone", file=sys.stderr)
     print(f"  {len(target_tasks)} task(s) already in the project, {keyless} without a URL "
           f"to match on")
     no_url_anywhere = len(target_tasks) >= _NO_URL_GUARD and keyless == len(target_tasks)
@@ -231,42 +262,58 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
                 out[name] = v
         return out
 
+    def agreed_values(key: str, group: list[dict]) -> dict[str, float] | None:
+        """A site's numbers; None (with a warning) when its inventory tasks
+        disagree, since there's no telling which is right."""
+        values = [source_values(t) for t in group]
+        if any(v != values[0] for v in values[1:]):
+            print(f"  ⚠ skip {key}: {len(group)} inventory tasks have this URL with "
+                  f"different values", file=sys.stderr)
+            return None
+        return values[0]
+
     updates: list[tuple[str, str, dict]] = []
     creates: list[tuple[str, dict]] = []
     create_notes: list[str] = []
-    matched = in_sync = ambiguous = capped = 0
+    matched = other_sites = in_sync = ambiguous = capped = 0
+
+    def queue_update(task: dict, want: dict[str, float]) -> None:
+        """Write ONLY the two numbers, only when changed, never a blank."""
+        nonlocal in_sync
+        payload, notes = {}, []
+        for name, gid in writable.items():
+            if name not in want:
+                continue  # never blank out a value
+            have = number_value(task, gid)
+            if have is not None and abs(have - want[name]) < 0.005:
+                continue
+            payload[gid] = _num(want[name])
+            notes.append(f"{name} {_fmt(have)} → {_fmt(want[name])}")
+        if payload:
+            updates.append((task["gid"], f"{task.get('name')}  [{'; '.join(notes)}]",
+                            {"custom_fields": payload}))
+        else:
+            in_sync += 1
+
+    # This board's own sites: update every task they have here, or create one.
     for key, group in sorted(by_key.items()):
-        values = [source_values(t) for t in group]
-        if any(v != values[0] for v in values[1:]):
+        want = agreed_values(key, group)
+        if want is None:
             ambiguous += 1
-            print(f"  ⚠ skip {key}: {len(group)} inventory tasks have this URL with "
-                  f"different values", file=sys.stderr)
             continue
-        want = values[0]
         found = list(target_by_key.get(key, {}).values())
-        if len(found) > 1:
-            ambiguous += 1
-            names = ", ".join(repr(t.get("name")) for t in found)
-            print(f"  ⚠ skip {key}: {len(found)} tasks in the project have this URL ({names})",
-                  file=sys.stderr)
+        usable = [t for t in found if t["gid"] not in conflicted]
+        if found and not usable:
+            ambiguous += 1  # its task also carries another site's URL (warned above)
             continue
-        if found:
-            matched += 1
-            task = found[0]
-            payload, notes = {}, []
-            for name, gid in writable.items():
-                if name not in want:
-                    continue  # never blank out a value
-                have = number_value(task, gid)
-                if have is not None and abs(have - want[name]) < 0.005:
-                    continue
-                payload[gid] = _num(want[name])
-                notes.append(f"{name} {_fmt(have)} → {_fmt(want[name])}")
-            if payload:
-                updates.append((task["gid"], f"{task.get('name')}  [{'; '.join(notes)}]",
-                                {"custom_fields": payload}))
-            else:
-                in_sync += 1
+        if usable:
+            matched += len(usable)
+            if len(usable) > 1:
+                names = ", ".join(repr(t.get("name")) for t in usable)
+                print(f"  ⚠ {len(usable)} tasks in the project have {key} ({names}); each "
+                      f"gets the numbers", file=sys.stderr)
+            for task in usable:
+                queue_update(task, want)
             continue
         if len(creates) >= config.MIRROR_MAX_CREATES:
             capped += 1
@@ -278,23 +325,38 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         creates.append((name, fields))
         create_notes.append(", ".join(f"{n} {_fmt(v)}" for n, v in want.items()) or "no values yet")
 
+    # Tasks for sites outside this selection: when the site is on the
+    # inventory board, they get its two numbers too (never a new task).
+    own_keys = set(by_key)
+    not_on_board: list[str] = []
+    for t in target_tasks:
+        keys = task_keys(t, column_gids)
+        if not keys or keys & own_keys or t["gid"] in conflicted:
+            continue
+        hits = keys & inventory_keys
+        if not hits:
+            if not t.get("completed"):
+                not_on_board.append(t.get("name") or t["gid"])
+            continue
+        key = hits.pop()
+        want = agreed_values(key, inventory_by_key[key])
+        if want is None:
+            ambiguous += 1
+            continue
+        other_sites += 1
+        queue_update(t, want)
+
     for _gid, label, _data in updates:
         print(f"  ~ {label}")
     for (name, _fields), note in zip(creates, create_notes):
         print(f"  + {name}  [{note}]")
-
-    source_keys = set(by_key)
-    stray = [t.get("name") or t["gid"] for t in target_tasks
-             if not t.get("completed")
-             and task_keys(t, column_gids)
-             and not task_keys(t, column_gids) & source_keys]
-    if stray:
-        print(f"  {len(stray)} open task(s) in the project for sites not {picked_by} "
-              f"(left as they are):")
-        for n in stray[:15]:
-            print(f"      {n}")
-        if len(stray) > 15:
-            print(f"      … and {len(stray) - 15} more")
+    if other_sites:
+        print(f"  {other_sites} task(s) are for sites on the inventory board that aren't "
+              f"{picked_by}; they get the two numbers too")
+    _print_list("open task(s) whose URL isn't on the inventory board (left as they are)",
+                not_on_board)
+    _print_list("open task(s) with no URL in the name or a URL column (add one to match "
+                "them)", keyless_open)
 
     if no_url_anywhere:
         msg = (f"none of the project's {len(target_tasks)} tasks has a URL in its name or a "
@@ -306,8 +368,8 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
     updated = asana.batch_update_tasks(updates) if updates else 0
     created = (asana.batch_create_tasks(target_gid, creates, new_section_gid)
                if creates else 0)
-    print(f"  Done. matched={matched} updated={updated} already-current={in_sync} "
-          f"created={created} skipped-ambiguous={ambiguous}"
+    print(f"  Done. matched={matched} matched-other-sites={other_sites} updated={updated} "
+          f"already-current={in_sync} created={created} skipped-ambiguous={ambiguous}"
           + (f" not-created(cap {config.MIRROR_MAX_CREATES})={capped}" if capped else "")
           + ("  (dry run — nothing written)" if asana.dry_run else ""))
 
