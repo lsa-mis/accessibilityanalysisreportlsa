@@ -17,7 +17,8 @@ from asana_sync.asana_client import AsanaClient, AsanaError
 INV, WP = "P-inventory", "P-wordpress"
 TARGET, PAGES = config.TARGET_PCT_FIELD, config.PAGES_FIELD
 INV_FIELDS = {TARGET: {"gid": "F-inv-target", "type": "number"},
-              PAGES: {"gid": "F-inv-pages", "type": "number"}}
+              PAGES: {"gid": "F-inv-pages", "type": "number"},
+              config.TAGS_FIELD: {"gid": "F-inv-tags", "type": "text"}}
 WP_FIELDS = {TARGET: {"gid": "F-wp-target", "type": "number"},
              PAGES: {"gid": "F-wp-pages", "type": "number"},
              "Public URL": {"gid": "F-wp-url", "type": "text"},
@@ -28,9 +29,11 @@ def cf(gid, number=None, text=None):
     return {"gid": gid, "number_value": number, "text_value": text}
 
 
-def inventory_task(gid, url, target=None, pages=None, section="S-wordpress", completed=False):
+def inventory_task(gid, url, target=None, pages=None, section="S-wordpress", completed=False,
+                   tags=None):
     return {"gid": gid, "name": url, "completed": completed,
-            "custom_fields": [cf("F-inv-target", target), cf("F-inv-pages", pages)],
+            "custom_fields": [cf("F-inv-target", target), cf("F-inv-pages", pages),
+                              cf("F-inv-tags", text=tags)],
             "memberships": [{"section": {"gid": section}}]}
 
 
@@ -44,9 +47,10 @@ class FakeAsana:
     """Stands in for AsanaClient: an inventory board and a WordPress project.
     Records the writes it is asked to make instead of making them."""
 
-    def __init__(self, inventory, wordpress, wp_fields=None, dry_run=False):
+    def __init__(self, inventory, wordpress, wp_fields=None, dry_run=False, inv_fields=None):
         self.inventory, self.wordpress = inventory, wordpress
         self.wp_fields = WP_FIELDS if wp_fields is None else wp_fields
+        self.inv_fields = INV_FIELDS if inv_fields is None else inv_fields
         self.dry_run = dry_run
         self.updates, self.creates = [], []
 
@@ -54,7 +58,7 @@ class FakeAsana:
         return {"gid": project_gid, "name": "Inventory" if project_gid == INV else "WordPress"}
 
     def custom_field_map(self, gid):
-        return INV_FIELDS if gid == INV else self.wp_fields
+        return self.inv_fields if gid == INV else self.wp_fields
 
     def section_map(self, gid):
         return {"WordPress": "S-wordpress", "AEM": "S-aem"} if gid == INV else {"Intake": "S-intake"}
@@ -71,9 +75,13 @@ class FakeAsana:
         return len(tasks)
 
 
-def run_mirror(fake, new_task_section="", project_gid=WP):
-    entry = {"section": "WordPress", "project_gid": project_gid,
-             "new_task_section": new_task_section}
+DS_RSE = {"name": "DS/RSE", "tags": ["rse", "wp-digitalscholarship", "omeka"],
+          "project_gid": WP, "new_task_section": ""}
+
+
+def run_mirror(fake, new_task_section="", project_gid=WP, entry=None):
+    entry = entry or {"section": "WordPress", "project_gid": project_gid,
+                      "new_task_section": new_task_section}
     with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
         mirror.mirror_section(fake, {"gid": INV, "name": "Inventory"}, entry)
     return out.getvalue()
@@ -268,22 +276,82 @@ class MirrorsRunTest(unittest.TestCase):
         self.assertEqual(len(fake.creates), 2)
 
 
+class TaggedMirrorTest(unittest.TestCase):
+    def test_picks_tagged_tasks_wherever_they_sit(self):
+        fake = FakeAsana(inventory=[
+            inventory_task("I1", "https://ds.lsa.umich.edu/", target=90, pages=2,
+                           tags="LSA, WP, WP-DigitalScholarship"),
+            inventory_task("I2", "https://omeka.lsa.umich.edu/", target=91, pages=3,
+                           section="S-omeka", tags="LSA, Omeka"),
+            inventory_task("I3", "https://rse.lsa.umich.edu/", target=92, pages=4,
+                           section="S-rse", tags="rse, LSA"),
+            # Not DS/RSE: a plain WordPress site, a "Research" tag (contains
+            # the letters "rse" but isn't the RSE tag), and a closed task.
+            inventory_task("I4", "https://wp.lsa.umich.edu/", target=93, pages=5, tags="LSA, WP"),
+            inventory_task("I5", "https://research.lsa.umich.edu/", target=94, pages=6,
+                           section="S-aem", tags="AEM, LSA, Research"),
+            inventory_task("I6", "https://old.lsa.umich.edu/", target=95, pages=7,
+                           section="S-rse", tags="RSE", completed=True),
+        ], wordpress=[])
+        run_mirror(fake, entry=DS_RSE)
+        self.assertEqual(sorted(name for _p, name, _f, _s in fake.creates),
+                         ["https://ds.lsa.umich.edu/", "https://omeka.lsa.umich.edu/",
+                          "https://rse.lsa.umich.edu/"])
+
+    def test_existing_task_only_gets_target_and_pages_written(self):
+        fake = FakeAsana(
+            inventory=[inventory_task("I1", "https://rse.lsa.umich.edu/", target=97, pages=8,
+                                      section="S-rse", tags="LSA, RSE")],
+            wordpress=[wordpress_task("W1", "RSE site", url="https://rse.lsa.umich.edu",
+                                      target=90, pages=8)])
+        run_mirror(fake, entry=DS_RSE)
+        self.assertEqual(fake.updates, [("W1", ANY, {"custom_fields": {"F-wp-target": 97}})])
+        self.assertEqual(fake.creates, [])
+
+    def test_stops_when_the_inventory_board_has_no_tags_column(self):
+        fields = {k: v for k, v in INV_FIELDS.items() if k != config.TAGS_FIELD}
+        fake = FakeAsana(inventory=[], wordpress=[], inv_fields=fields)
+        with self.assertRaises(mirror.MirrorStop):
+            run_mirror(fake, entry=DS_RSE)
+
+    def test_new_task_url_goes_in_the_url_column_never_a_link_column(self):
+        fields = {TARGET: {"gid": "F-wp-target", "type": "number"},
+                  PAGES: {"gid": "F-wp-pages", "type": "number"},
+                  "public url": {"gid": "F-wp-url", "type": "text"},
+                  "SiteImprove Link": {"gid": "F-wp-link", "type": "text"}}
+        fake = FakeAsana(
+            inventory=[inventory_task("I1", "https://rse.lsa.umich.edu/", target=97, pages=8,
+                                      section="S-rse", tags="RSE")],
+            wordpress=[], wp_fields=fields)
+        run_mirror(fake, entry=DS_RSE)
+        self.assertEqual(fake.creates, [(WP, "https://rse.lsa.umich.edu/",
+                                         {"F-wp-target": 97, "F-wp-pages": 8,
+                                          "F-wp-url": "https://rse.lsa.umich.edu/"}, None)])
+
+
 class MirrorConfigTest(unittest.TestCase):
-    def test_each_section_reads_its_own_repo_variable(self):
+    def test_each_mirror_reads_its_own_repo_variable(self):
         expected = {"WordPress": ("WORDPRESS_SITES_ASANA_BOARD", "1220680644704927"),
                     "Courses Site": ("WP_COURSES_ASANA_BOARD", "1220680385205060"),
-                    "Infrastructure": ("INFRA_CPANEL_OPENSHIFT", "1217881743396130")}
-        got = {m["section"]: m["project_gid"] for m in config.SECTION_MIRRORS}
+                    "Infrastructure": ("INFRA_CPANEL_OPENSHIFT", "1217881743396130"),
+                    "DS/RSE": ("DS_RSE_ASANA_BOARD", "1221134297514775")}
+        got = {mirror.mirror_name(m): m["project_gid"] for m in config.SECTION_MIRRORS}
         self.assertEqual(set(got), set(expected))
-        for section, (variable, fallback) in expected.items():
-            with self.subTest(section=section):
-                self.assertEqual(got[section], os.environ.get(variable) or fallback)
+        for name, (variable, fallback) in expected.items():
+            with self.subTest(mirror=name):
+                self.assertEqual(got[name], os.environ.get(variable) or fallback)
 
     def test_every_mirrored_section_is_one_the_inventory_sync_fills(self):
         routed = {s["name"] for s in config.SECTIONS}
         for m in config.SECTION_MIRRORS:
-            with self.subTest(section=m["section"]):
-                self.assertIn(m["section"], routed)
+            if m.get("section"):
+                with self.subTest(section=m["section"]):
+                    self.assertIn(m["section"], routed)
+
+    def test_ds_rse_mirror_picks_the_ds_rse_tags(self):
+        ds_rse = next(m for m in config.SECTION_MIRRORS if mirror.mirror_name(m) == "DS/RSE")
+        self.assertEqual(sorted(ds_rse["tags"]), ["omeka", "rse", "wp-digitalscholarship"])
+        self.assertNotIn("section", ds_rse)
 
 
 class BatchCreateTest(unittest.TestCase):
