@@ -1,13 +1,15 @@
 import copy
 import gzip
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import encrypt_data
@@ -257,6 +259,38 @@ class FetchTests(unittest.TestCase):
                     fetch.main()
             for name in ("sites.json", "rules.json"):
                 self.assertEqual((directory / name).read_text(), "last-good")
+
+    def read_timeout(self, url):
+        # requests attaches the request (not a response) to timeouts.
+        return requests.exceptions.ReadTimeout("read timed out", request=requests.Request("GET", url).prepare())
+
+    def test_timeouts_are_retried_and_name_the_slow_url(self):
+        url = "https://api.example.invalid/v2/sites/1/a11y/issue_kinds/confirmed/issues?page_size=100&page=1"
+        session = Mock()
+        session.get.side_effect = self.read_timeout(url)
+        log = io.StringIO()
+        with patch.object(fetch.time, "sleep"), redirect_stderr(log):
+            with self.assertRaises(requests.exceptions.ReadTimeout):
+                fetch.get(session, url)
+        self.assertEqual(session.get.call_count, fetch.MAX_RETRIES)
+        session.get.assert_called_with(url, timeout=fetch.REQUEST_TIMEOUT)
+        retries = log.getvalue().splitlines()
+        self.assertEqual(len(retries), fetch.MAX_RETRIES - 1)
+        self.assertEqual(retries[0], f"  retry 1 after {fetch.RETRY_BACKOFF_SECONDS}s "
+                                     "(network: ReadTimeout on /v2/sites/1/a11y/issue_kinds/confirmed/issues)")
+
+    def test_skipped_site_names_the_url_that_timed_out(self):
+        url = "https://api.example.invalid/v2/sites/1/a11y/overview/site_target/overview"
+        log = io.StringIO()
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.dict(os.environ, {"SITEIMPROVE_EMAIL": "fixture", "SITEIMPROVE_API_KEY": "fixture", "SITEIMPROVE_OUTPUT_DIR": temporary}), \
+                 patch.object(fetch, "ping"), patch.object(fetch, "paginate", return_value=[{"id": 1, "url": "https://example.edu"}]), \
+                 patch.object(fetch, "load_site_tag_csv", return_value=({}, {}, {})), patch.object(fetch, "load_inventory_rows", return_value=[]), \
+                 patch.object(fetch, "fetch_site_target", side_effect=self.read_timeout(url)), redirect_stderr(log):
+                with self.assertRaisesRegex(RuntimeError, "Collection incomplete: 1 site"):
+                    fetch.main()
+        self.assertIn("! skipping site 1 (https://example.edu): ReadTimeout on /v2/sites/1/a11y/overview/site_target/overview",
+                      log.getvalue())
 
     def test_successful_collection_records_quality(self):
         with tempfile.TemporaryDirectory() as temporary:

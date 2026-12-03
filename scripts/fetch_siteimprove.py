@@ -34,7 +34,9 @@ from site_urls import is_junk_url
 
 API_ROOT = os.environ.get("SITEIMPROVE_API_ROOT", "https://api.siteimprove.com/v2").rstrip("/")
 PAGE_SIZE = 100
-REQUEST_TIMEOUT = int(os.environ.get("SITEIMPROVE_TIMEOUT", "120"))
+# Seconds to wait for each API response. Siteimprove can take over two
+# minutes to answer for very large sites, and 120s failed whole refreshes.
+REQUEST_TIMEOUT = int(os.environ.get("SITEIMPROVE_TIMEOUT", "300"))
 MAX_RETRIES = 5
 RETRY_BACKOFF_SECONDS = 5
 MAX_WORKERS = int(os.environ.get("SITEIMPROVE_MAX_WORKERS", "8"))
@@ -297,7 +299,8 @@ def get(session: requests.Session, url: str) -> dict[str, Any]:
             if attempt == MAX_RETRIES:
                 raise
             sleep_for = RETRY_BACKOFF_SECONDS * attempt
-            print(f"  retry {attempt} after {sleep_for}s (network: {type(exc).__name__})",
+            print(f"  retry {attempt} after {sleep_for}s "
+                  f"(network: {type(exc).__name__} on {urlparse(url).path})",
                   file=sys.stderr)
             time.sleep(sleep_for)
             continue
@@ -884,8 +887,12 @@ def main() -> None:
                 failed_sites += 1
                 detail = type(exc).__name__
                 response = getattr(exc, "response", None)
+                request = getattr(exc, "request", None)
                 if response is not None:
                     detail += f" {response.status_code} on {urlparse(response.url or '').path or '?'}"
+                elif request is not None:
+                    # Timeouts and dropped connections carry the request, not a response.
+                    detail += f" on {urlparse(request.url or '').path or '?'}"
                 print(f"  ! skipping site {bad.get('id')} "
                       f"({bad.get('site_name') or bad.get('url')}): {detail}", file=sys.stderr)
                 continue

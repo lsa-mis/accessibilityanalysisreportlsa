@@ -38,7 +38,7 @@ jobs:
           SITEIMPROVE_EMAIL: ${{ secrets.SITEIMPROVE_EMAIL }}
           SITEIMPROVE_API_KEY: ${{ secrets.SITEIMPROVE_API_KEY }}
           SITEIMPROVE_MAX_WORKERS: ${{ vars.SITEIMPROVE_MAX_WORKERS || '8' }}
-          SITEIMPROVE_TIMEOUT: ${{ vars.SITEIMPROVE_TIMEOUT || '120' }}
+          SITEIMPROVE_TIMEOUT: ${{ vars.SITEIMPROVE_TIMEOUT || '300' }}
           SITEIMPROVE_OUTPUT_DIR: ${{ runner.temp }}/siteimprove-collection
         run: |
           mkdir -p "$SITEIMPROVE_OUTPUT_DIR"
