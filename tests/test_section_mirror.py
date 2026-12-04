@@ -603,6 +603,13 @@ class NewTaskTypeTest(unittest.TestCase):
         self.assertEqual(fake.updates, [("W1", ANY, {"custom_fields": {"F-wp-target": 97.5}}),
                                         ("W2", ANY, {"custom_fields": {"F-wp-pages": 4}})])
 
+    def test_milestones_go_in_the_new_task_section_when_one_is_set(self):
+        fake = self.make_fake()
+        run_mirror(fake, entry={**self.MILESTONES, "new_task_section": "Intake"})
+        self.assertEqual([(name, section) for _project, name, _fields, section in fake.creates],
+                         [("https://b.lsa.umich.edu/", "S-intake")])
+        self.assertEqual(fake.created_as, [("https://b.lsa.umich.edu/", "milestone")])
+
     def test_other_entries_make_plain_tasks(self):
         fake = self.make_fake()
         out = run_mirror(fake)
@@ -667,11 +674,13 @@ class BatchCreateTest(unittest.TestCase):
         with patch.object(client, "_request", return_value=reply) as request, \
                 redirect_stdout(io.StringIO()):
             created = client.batch_create_tasks("P", [("https://b.lsa.umich.edu/", {"F": 1})],
-                                                resource_subtype="milestone")
+                                                "S", resource_subtype="milestone")
         self.assertEqual(created, 1)
+        # Type and section go in the same create action.
         self.assertEqual(request.call_args.args[2]["actions"][0]["data"],
                          {"name": "https://b.lsa.umich.edu/", "projects": ["P"],
-                          "resource_subtype": "milestone", "custom_fields": {"F": 1}})
+                          "resource_subtype": "milestone", "custom_fields": {"F": 1},
+                          "memberships": [{"project": "P", "section": "S"}]})
 
     def test_moves_tasks_through_the_batch_api(self):
         client = AsanaClient("token", dry_run=False, write_delay=0)
