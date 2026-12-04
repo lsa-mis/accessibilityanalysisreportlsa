@@ -767,13 +767,15 @@ class BatchCreateTest(unittest.TestCase):
         self.assertEqual(updated, 1)
         self.assertIn("! batch item failed (None) for 'b'", err)
 
-    def test_task_list_asks_for_each_sections_project_and_any_extra_fields(self):
+    def test_task_list_asks_for_the_fields_the_mirror_reads(self):
         client = AsanaClient("token", dry_run=False, write_delay=0)
         with patch.object(client, "_paginate", return_value=[]) as paginate:
             client.list_tasks("P")
             client.list_tasks("P", extra_fields="assignee,due_on")
         plain, extra = (c.args[1]["opt_fields"].split(",") for c in paginate.call_args_list)
         self.assertIn("memberships.project.gid", plain)
+        # The task type, which the log's count of milestones already on a board reads.
+        self.assertIn("resource_subtype", plain)
         self.assertNotIn("assignee", plain)
         self.assertEqual(extra[-2:], ["assignee", "due_on"])
 
