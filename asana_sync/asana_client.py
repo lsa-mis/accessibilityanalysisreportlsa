@@ -242,22 +242,27 @@ class AsanaClient:
         return self._batch(labeled, "section move(s)", safe_to_repeat=True, retries=2)
 
     def batch_create_tasks(self, project_gid: str, tasks: list[tuple[str, dict]],
-                           section_gid: str | None = None) -> int:
-        """Create plain tasks via /batch: [(name, custom_fields), ...] in
-        project_gid, inside section_gid when given. Returns how many were
-        created. Never sent twice after a server error (see Retries above):
-        a site whose task didn't get made is made by the next run. A create
-        Asana rate-limited is sent again, since nothing was made."""
+                           section_gid: str | None = None,
+                           resource_subtype: str | None = None) -> int:
+        """Create tasks via /batch: [(name, custom_fields), ...] in
+        project_gid, inside section_gid when given. They're plain tasks
+        unless resource_subtype names another type ("milestone"). Returns how
+        many were created. Never sent twice after a server error (see Retries
+        above): a site whose task didn't get made is made by the next run. A
+        create Asana rate-limited is sent again, since nothing was made."""
         labeled = []
         for name, custom_fields in tasks:
             data: dict[str, Any] = {"name": name, "projects": [project_gid]}
+            if resource_subtype:
+                data["resource_subtype"] = resource_subtype
             if custom_fields:
                 data["custom_fields"] = custom_fields
             if section_gid:
                 data["memberships"] = [{"project": project_gid, "section": section_gid}]
             labeled.append((name, {"relative_path": "/tasks", "method": "post",
                                    "data": data}))
-        return self._batch(labeled, "task creation(s)", safe_to_repeat=False)
+        return self._batch(labeled, f"{resource_subtype or 'task'} creation(s)",
+                           safe_to_repeat=False)
 
     # ---- project resolution ---------------------------------------------
     def resolve_project(self, *, project_gid: str | None, project_name: str,

@@ -118,6 +118,9 @@ ASANA_TOKEN = os.environ.get("ASANA_TOKEN", "").strip()
 # new task. A named section that's missing is made when first needed. Tasks
 # the mirror made earlier are moved in too while nobody has filed or worked
 # on them (still in "Untitled section", nothing filled in by hand).
+# "new_task_type" optionally makes new tasks another Asana task type, e.g.
+# "milestone"; blank = a plain task. Tasks already in the project keep their
+# type.
 SECTION_MIRRORS: list[dict] = [
     {
         "section": "WordPress",
@@ -133,6 +136,8 @@ SECTION_MIRRORS: list[dict] = [
         "section": "Infrastructure",
         "project_gid": _env_str("INFRA_CPANEL_OPENSHIFT", "1217881743396130"),
         "new_task_section": _env_str("INFRA_MIRROR_SECTION", ""),
+        # Sites the Infra board doesn't have yet are added as milestones.
+        "new_task_type": "milestone",
     },
     {
         # Picked by tag, not section: DS/RSE sites sit in several sections

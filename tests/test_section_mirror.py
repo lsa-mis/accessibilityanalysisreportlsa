@@ -60,6 +60,7 @@ class FakeAsana:
         self.updates, self.creates = [], []
         self.sections_made, self.moves = [], []
         self.extra_fields = {}  # project gid -> extra task fields asked for
+        self.created_as = []  # (name, task type asked for); None = a plain task
 
     def resolve_project(self, *, project_gid, project_name, workspace_gid):
         return {"gid": project_gid, "name": "Inventory" if project_gid == INV else "WordPress"}
@@ -78,8 +79,9 @@ class FakeAsana:
         self.updates.extend(updates)
         return len(updates)
 
-    def batch_create_tasks(self, project_gid, tasks, section_gid=None):
+    def batch_create_tasks(self, project_gid, tasks, section_gid=None, resource_subtype=None):
         self.creates.extend((project_gid, name, fields, section_gid) for name, fields in tasks)
+        self.created_as.extend((name, resource_subtype) for name, _fields in tasks)
         return len(tasks)
 
     def create_section(self, project_gid, name):
@@ -566,6 +568,41 @@ class NewTaskSectionTest(unittest.TestCase):
         self.assertEqual((fake.creates, fake.moves), ([], []))
 
 
+class NewTaskTypeTest(unittest.TestCase):
+    """An entry can make its new tasks another Asana task type (Infra: milestones)."""
+
+    MILESTONES = {"section": "WordPress", "project_gid": WP, "new_task_section": "",
+                  "new_task_type": "milestone"}
+
+    def make_fake(self):
+        # a.lsa is already in the project as a plain task; b.lsa is missing.
+        return FakeAsana(
+            inventory=[inventory_task("I1", "https://a.lsa.umich.edu/", target=97.5, pages=12),
+                       inventory_task("I2", "https://b.lsa.umich.edu/", target=90, pages=3)],
+            wordpress=[{**wordpress_task("W1", "https://a.lsa.umich.edu/", target=80, pages=12),
+                        "resource_subtype": "default_task"}])
+
+    def test_missing_sites_are_made_as_milestones(self):
+        fake = self.make_fake()
+        out = run_mirror(fake, entry=self.MILESTONES)
+        self.assertEqual(fake.created_as, [("https://b.lsa.umich.edu/", "milestone")])
+        self.assertIn("+ https://b.lsa.umich.edu/  [milestone; ", out)
+        self.assertIn("new tasks are made as milestones (0 of the 1 already in the project are)",
+                      out)
+
+    def test_tasks_already_there_keep_their_type(self):
+        fake = self.make_fake()
+        run_mirror(fake, entry=self.MILESTONES)
+        # Only the two numbers are written, never a change of type.
+        self.assertEqual(fake.updates, [("W1", ANY, {"custom_fields": {"F-wp-target": 97.5}})])
+
+    def test_other_entries_make_plain_tasks(self):
+        fake = self.make_fake()
+        out = run_mirror(fake)
+        self.assertEqual(fake.created_as, [("https://b.lsa.umich.edu/", None)])
+        self.assertNotIn("milestone", out)
+
+
 class MirrorConfigTest(unittest.TestCase):
     def test_each_mirror_reads_its_own_repo_variable(self):
         expected = {"WordPress": ("WORDPRESS_SITES_ASANA_BOARD", "1220680644704927"),
@@ -596,6 +633,11 @@ class MirrorConfigTest(unittest.TestCase):
                          (os.environ.get("DS_RSE_MIRROR_SECTION") or "").strip()
                          or "Uncategorized sites (Siteimprove)")
 
+    def test_only_the_infrastructure_board_gets_milestones(self):
+        types = {mirror.mirror_name(m): m.get("new_task_type") for m in config.SECTION_MIRRORS}
+        self.assertEqual(types, {"WordPress": None, "Courses Site": None,
+                                 "Infrastructure": "milestone", "DS/RSE": None})
+
 
 class BatchCreateTest(unittest.TestCase):
     def test_creates_tasks_through_the_batch_api(self):
@@ -611,6 +653,18 @@ class BatchCreateTest(unittest.TestCase):
                      "custom_fields": {"F": 1},
                      "memberships": [{"project": "P", "section": "S"}]}}]},
             safe_to_repeat=False)
+
+    def test_creates_milestones_when_asked(self):
+        client = AsanaClient("token", dry_run=False, write_delay=0)
+        reply = {"data": [{"status_code": 201}]}
+        with patch.object(client, "_request", return_value=reply) as request, \
+                redirect_stdout(io.StringIO()):
+            created = client.batch_create_tasks("P", [("https://b.lsa.umich.edu/", {"F": 1})],
+                                                resource_subtype="milestone")
+        self.assertEqual(created, 1)
+        self.assertEqual(request.call_args.args[2]["actions"][0]["data"],
+                         {"name": "https://b.lsa.umich.edu/", "projects": ["P"],
+                          "resource_subtype": "milestone", "custom_fields": {"F": 1}})
 
     def test_moves_tasks_through_the_batch_api(self):
         client = AsanaClient("token", dry_run=False, write_delay=0)

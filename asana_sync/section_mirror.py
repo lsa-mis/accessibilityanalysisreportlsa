@@ -21,25 +21,27 @@ mirror; the others still run and the step then exits non-zero.
   * Not matched: create a task named like the inventory task, with those two
     values, plus its URL in the project's URL column when there is exactly
     one column named like "url" (or "website"). "Link" columns are never
-    filled. When the entry names a new-task section (DS/RSE: "Uncategorized
-    sites (Siteimprove)"), new tasks go there, and the section is made when
-    it's missing. Tasks the mirror made before that are moved in too, but
-    only while nobody has touched them: named by the site's URL, that URL in
-    the URL column, still in the project's catch-all section ("Untitled
-    section"), not completed, and no assignee, dates, description, tags,
-    subtasks or other column filled in. This is checked on every run, so a
-    move that fails is tried again; the mirror reports a failure meanwhile.
+    filled. When the entry names a task type (Infrastructure: "milestone"),
+    new tasks are that type. When the entry names a new-task section (DS/RSE:
+    "Uncategorized sites (Siteimprove)"), new tasks go there, and the section
+    is made when it's missing. Tasks the mirror made before that are moved in
+    too, but only while nobody has touched them: named by the site's URL,
+    that URL in the URL column, still in the project's catch-all section
+    ("Untitled section"), not completed, and no assignee, dates, description,
+    tags, subtasks or other column filled in. This is checked on every run,
+    so a move that fails is tried again; the mirror reports a failure
+    meanwhile.
   * Any other task in the project whose URL is a site on the inventory board
     (outside this section or these tags) gets that site's two numbers the
     same way, but no new tasks are made for such sites.
 
-Never deletes, completes or renames tasks, never adds fields, never moves a
-task or adds a section except as above, and never writes to the inventory
-board. Tasks whose URL isn't on
-the inventory board, tasks with no URL at all, and tasks carrying the URLs
-of two different sites are listed in the log and left alone. If the target
-project has plenty of tasks but none carries a URL, a live run stops before
-writing rather than create duplicates.
+Never deletes, completes or renames tasks, never changes a task's type, never
+adds fields, never moves a task or adds a section except as above, and never
+writes to the inventory board. Tasks whose URL isn't on the inventory board,
+tasks with no URL at all, and tasks carrying the URLs of two different sites
+are listed in the log and left alone. If the target project has plenty of
+tasks but none carries a URL, a live run stops before writing rather than
+create duplicates.
 
 Run: python -m asana_sync.section_mirror
 """
@@ -252,6 +254,10 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         print(f"  new tasks go in section: {new_section!r}"
               + ("" if new_section_gid else " (not there yet; made when first needed)"))
     may_move = bool(new_section and url_column_gid)
+    # A new task is a plain task unless the entry names another Asana task
+    # type (the Infrastructure board's are milestones). Tasks already in the
+    # project keep their type.
+    new_type = (mirror.get("new_task_type") or "").strip().lower() or None
 
     target_tasks = asana.list_tasks(target_gid,
                                     extra_fields=_HAND_WORK_FIELDS if may_move else "")
@@ -274,6 +280,10 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
                   f"({', '.join(hits)}); left alone", file=sys.stderr)
     print(f"  {len(target_tasks)} task(s) already in the project, {keyless} without a URL "
           f"to match on")
+    if new_type:
+        same = sum(1 for t in target_tasks if t.get("resource_subtype") == new_type)
+        print(f"  new tasks are made as {new_type}s ({same} of the {len(target_tasks)} "
+              f"already in the project are)")
     no_url_anywhere = len(target_tasks) >= _NO_URL_GUARD and keyless == len(target_tasks)
 
     def source_values(task: dict) -> dict[str, float]:
@@ -405,7 +415,8 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         if url_column_gid:
             fields[url_column_gid] = name
         creates.append((name, fields))
-        create_notes.append(", ".join(f"{n} {_fmt(v)}" for n, v in want.items()) or "no values yet")
+        values = ", ".join(f"{n} {_fmt(v)}" for n, v in want.items()) or "no values yet"
+        create_notes.append(f"{new_type}; {values}" if new_type else values)
 
     # Tasks for sites outside this selection: when the site is on the
     # inventory board, they get its two numbers too (never a new task).
@@ -467,7 +478,8 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
     # that shouldn't hold the moves up.
     moved = (asana.batch_move_tasks([(t["gid"], t.get("name") or t["gid"], new_section_gid)
                                      for t in moves]) if moves else 0)
-    created = (asana.batch_create_tasks(target_gid, creates, new_section_gid)
+    created = (asana.batch_create_tasks(target_gid, creates, new_section_gid,
+                                        resource_subtype=new_type)
                if creates else 0)
     print(f"  Done. matched={matched} matched-other-sites={other_sites} updated={updated} "
           f"already-current={in_sync} created={created} moved-into-section={moved} "

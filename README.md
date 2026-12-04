@@ -70,7 +70,7 @@ After each successful refresh, `.github/workflows/sync-asana.yml` updates Asana 
 
 - Tasks are matched by URL, in the task name or a URL column (on DS/RSE, `public url`).
 - On a task that's already there, only **Siteimprove Target %** and **Number of Pages** are written. Every other column is left alone. Any board task whose URL is an inventory site gets those two numbers.
-- A site missing from the board gets a new task. On DS/RSE, new tasks go in **Uncategorized sites (Siteimprove)**, which is made when first needed. Tasks the mirror made earlier move there too, but only while nobody has filed or worked on them.
+- A site missing from the board gets a new task. On Infrastructure, it's a milestone. On DS/RSE, new tasks go in **Uncategorized sites (Siteimprove)**, which is made when first needed. Tasks the mirror made earlier move there too, but only while nobody has filed or worked on them.
 - Never deletes, completes or renames tasks, and never writes to the inventory board. A problem with one board doesn't stop the others.
 - Writes only when the repo variable `MIRROR_DRY_RUN` is `false`, or from a manual run with *Dry run* unchecked.
 
@@ -85,6 +85,7 @@ After each successful refresh, `.github/workflows/sync-asana.yml` updates Asana 
 - [#32](https://github.com/lsa-mis/accessibilityanalysisreportlsa/pull/32): DS/RSE-tagged sites are mirrored to the DS/RSE board, and the old DS/RSE sync is retired.
 - [#33](https://github.com/lsa-mis/accessibilityanalysisreportlsa/pull/33): every team-board task for an inventory site gets its two numbers; DS/RSE matches on `public url`.
 - [#34](https://github.com/lsa-mis/accessibilityanalysisreportlsa/pull/34): new DS/RSE tasks go in *Uncategorized sites (Siteimprove)*, failed moves are retried, and creates are never resent. The details in this README moved to `docs/`.
+- [#35](https://github.com/lsa-mis/accessibilityanalysisreportlsa/pull/35): sites missing from the Infrastructure board are added as milestones, not plain tasks.
 
 ## Run and test locally
 
