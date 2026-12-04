@@ -575,15 +575,15 @@ class NewTaskTypeTest(unittest.TestCase):
                   "new_task_type": "milestone"}
 
     def make_fake(self):
-        # a.lsa is already in the project as a plain task and c.lsa as a
-        # milestone with current numbers; b.lsa is missing.
+        # a.lsa is already in the project as a plain task with an old target,
+        # c.lsa as a milestone with an old page count; b.lsa is missing.
         return FakeAsana(
             inventory=[inventory_task("I1", "https://a.lsa.umich.edu/", target=97.5, pages=12),
                        inventory_task("I2", "https://b.lsa.umich.edu/", target=90, pages=3),
                        inventory_task("I3", "https://c.lsa.umich.edu/", target=88, pages=4)],
             wordpress=[{**wordpress_task("W1", "https://a.lsa.umich.edu/", target=80, pages=12),
                         "resource_subtype": "default_task"},
-                       {**wordpress_task("W2", "https://c.lsa.umich.edu/", target=88, pages=4),
+                       {**wordpress_task("W2", "https://c.lsa.umich.edu/", target=88, pages=3),
                         "resource_subtype": "milestone"}])
 
     def test_missing_sites_are_made_as_milestones(self):
@@ -598,8 +598,10 @@ class NewTaskTypeTest(unittest.TestCase):
     def test_tasks_already_there_keep_their_type(self):
         fake = self.make_fake()
         run_mirror(fake, entry=self.MILESTONES)
-        # Only the two numbers are written, never a change of type.
-        self.assertEqual(fake.updates, [("W1", ANY, {"custom_fields": {"F-wp-target": 97.5}})])
+        # The plain task and the milestone each get only their changed
+        # number, never a change of type.
+        self.assertEqual(fake.updates, [("W1", ANY, {"custom_fields": {"F-wp-target": 97.5}}),
+                                        ("W2", ANY, {"custom_fields": {"F-wp-pages": 4}})])
 
     def test_other_entries_make_plain_tasks(self):
         fake = self.make_fake()
