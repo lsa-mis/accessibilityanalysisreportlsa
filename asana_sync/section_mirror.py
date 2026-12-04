@@ -21,13 +21,21 @@ mirror; the others still run and the step then exits non-zero.
   * Not matched: create a task named like the inventory task, with those two
     values, plus its URL in the project's URL column when there is exactly
     one column named like "url" (or "website"). "Link" columns are never
-    filled.
+    filled. When the entry names a new-task section (DS/RSE: "Uncategorized
+    sites (Siteimprove)"), new tasks go there, and the section is made when
+    it's missing. Tasks the mirror made before that are moved in too, but
+    only while nobody has touched them: named by the site's URL, that URL in
+    the URL column, still in the project's catch-all section ("Untitled
+    section"), not completed, and no assignee, dates, description, tags,
+    subtasks or other column filled in. This is checked on every run, so a
+    move that fails is tried again; the mirror reports a failure meanwhile.
   * Any other task in the project whose URL is a site on the inventory board
     (outside this section or these tags) gets that site's two numbers the
     same way, but no new tasks are made for such sites.
 
-Never deletes, completes, moves or renames tasks, never adds fields or
-sections, and never writes to the inventory board. Tasks whose URL isn't on
+Never deletes, completes or renames tasks, never adds fields, never moves a
+task or adds a section except as above, and never writes to the inventory
+board. Tasks whose URL isn't on
 the inventory board, tasks with no URL at all, and tasks carrying the URLs
 of two different sites are listed in the log and left alone. If the target
 project has plenty of tasks but none carries a URL, a live run stops before
@@ -54,6 +62,13 @@ _URL_COLUMN_HINTS = ("url", "website", "link")
 # A project with at least this many tasks and not one URL among them is most
 # likely keyed by site name, so matching can't work there.
 _NO_URL_GUARD = 10
+# Asana's catch-all section at the top of a project, where a task made
+# without a section lands. Any other section is one someone picked.
+_CATCH_ALL_SECTIONS = {"", "untitled section", "(no section)"}
+# Task fields that show someone has worked on a task. Read only when the
+# mirror may move tasks into its new-task section; a task with any of them
+# stays where it is.
+_HAND_WORK_FIELDS = "assignee,due_on,due_at,start_on,start_at,notes,tags,num_subtasks"
 
 
 class MirrorStop(Exception):
@@ -225,14 +240,21 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
     if url_column_gid:
         print(f"  new tasks get their URL in: {fillable[0]!r}")
 
+    # Where new tasks go. A named section that isn't there yet is made when
+    # first needed. Tasks this mirror made outside it that nobody has filed
+    # or worked on since are moved in (see consider_move). That's checked on
+    # every run, so a move that failed is tried again next time.
+    new_section = (mirror.get("new_task_section") or "").strip()
     new_section_gid = None
-    if mirror.get("new_task_section"):
-        new_section_gid = asana.section_map(target_gid).get(mirror["new_task_section"])
-        if not new_section_gid:
-            print(f"  ⚠ no section {mirror['new_task_section']!r} in this project; new tasks "
-                  f"go where Asana puts them by default", file=sys.stderr)
+    if new_section:
+        sections = {n.strip().casefold(): g for n, g in asana.section_map(target_gid).items()}
+        new_section_gid = sections.get(new_section.casefold())
+        print(f"  new tasks go in section: {new_section!r}"
+              + ("" if new_section_gid else " (not there yet; made when first needed)"))
+    may_move = bool(new_section and url_column_gid)
 
-    target_tasks = asana.list_tasks(target_gid)
+    target_tasks = asana.list_tasks(target_gid,
+                                    extra_fields=_HAND_WORK_FIELDS if may_move else "")
     target_by_key: dict[str, dict[str, dict]] = defaultdict(dict)
     keyless = 0
     keyless_open: list[str] = []
@@ -295,6 +317,65 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         else:
             in_sync += 1
 
+    def section_here(task: dict) -> str | None:
+        """The task's section in this project; None when Asana didn't say."""
+        for m in task.get("memberships") or []:
+            if (m.get("project") or {}).get("gid") == target_gid:
+                return ((m.get("section") or {}).get("name") or "").strip()
+        return None
+
+    def made_like_ours(task: dict, group: list[dict]) -> bool:
+        """Named by the site's URL as on the inventory board, with that same
+        URL in the URL column: how this mirror makes a task."""
+        name = (task.get("name") or "").strip()
+        return bool(name and url_column_gid
+                    and name in {(t.get("name") or "").strip() for t in group}
+                    and (_field(task, url_column_gid).get("text_value") or "").strip() == name)
+
+    def hand_work(task: dict) -> str | None:
+        """What shows someone has worked on the task; None when nothing does."""
+        if task.get("completed"):
+            return "completed"
+        if task.get("assignee"):
+            return "assigned"
+        if task.get("due_on") or task.get("due_at"):
+            return "has a due date"
+        if task.get("start_on") or task.get("start_at"):
+            return "has a start date"
+        if (task.get("notes") or "").strip():
+            return "has a description"
+        if task.get("tags"):
+            return "tagged"
+        if task.get("num_subtasks"):
+            return "has subtasks"
+        ours = {*writable.values(), url_column_gid}
+        for cf in task.get("custom_fields") or []:
+            if cf.get("gid") not in ours and cf.get("display_value"):
+                return f"{cf.get('name') or 'another column'} filled in"
+        return None
+
+    moves: list[dict] = []        # made like ours, unfiled and untouched: move in
+    worked_on: list[str] = []     # made like ours and unfiled, but worked on: stay
+    filed: dict[str, int] = defaultdict(int)  # made like ours, filed elsewhere: stay
+
+    def consider_move(task: dict, group: list[dict]) -> None:
+        """Queue the task for the new-task section only when the mirror made
+        it and nobody has touched it since: still in the catch-all section,
+        nothing filled in but the mirror's own columns."""
+        if not (may_move and made_like_ours(task, group)):
+            return
+        section = section_here(task)
+        if section is not None and section.casefold() == new_section.casefold():
+            return  # already there
+        if section is None or section.casefold() not in _CATCH_ALL_SECTIONS:
+            filed[section or "?"] += 1
+            return
+        why = hand_work(task)
+        if why:
+            worked_on.append(f"{task.get('name')} ({why})")
+        else:
+            moves.append(task)
+
     # This board's own sites: update every task they have here, or create one.
     for key, group in sorted(by_key.items()):
         want = agreed_values(key, group)
@@ -314,6 +395,7 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
                       f"gets the numbers", file=sys.stderr)
             for task in usable:
                 queue_update(task, want)
+                consider_move(task, group)
             continue
         if len(creates) >= config.MIRROR_MAX_CREATES:
             capped += 1
@@ -350,6 +432,15 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         print(f"  ~ {label}")
     for (name, _fields), note in zip(creates, create_notes):
         print(f"  + {name}  [{note}]")
+    for task in moves:
+        print(f"  → {task.get('name')}  [made by this mirror, untouched; moves into "
+              f"{new_section!r}]")
+    _print_list(f"task(s) the mirror made, outside any section, that someone has worked on "
+                f"(not moved into {new_section!r})", worked_on)
+    if filed:
+        where = ", ".join(f"{s!r}: {n}" for s, n in sorted(filed.items()))
+        print(f"  {sum(filed.values())} task(s) made like the mirror's are in sections someone "
+              f"picked and stay there ({where})")
     if other_sites:
         print(f"  {other_sites} task(s) are for sites on the inventory board that aren't "
               f"{picked_by}; they get the two numbers too")
@@ -366,12 +457,27 @@ def mirror_section(asana: AsanaClient, inventory: dict, mirror: dict) -> None:
         print(f"  ⚠ {msg} A live run would stop here without writing.", file=sys.stderr)
 
     updated = asana.batch_update_tasks(updates) if updates else 0
+    if new_section and not new_section_gid and (creates or moves):
+        new_section_gid = asana.create_section(target_gid, new_section)
+        if not new_section_gid and not asana.dry_run:
+            raise MirrorStop(f"couldn't make section {new_section!r}; no tasks were made or "
+                             f"moved (the numbers were written).")
+    # Moves before creates: a move is safe to repeat and gets retried, but a
+    # create that hits a server error fails at once (never sent twice), and
+    # that shouldn't hold the moves up.
+    moved = (asana.batch_move_tasks([(t["gid"], t.get("name") or t["gid"], new_section_gid)
+                                     for t in moves]) if moves else 0)
     created = (asana.batch_create_tasks(target_gid, creates, new_section_gid)
                if creates else 0)
     print(f"  Done. matched={matched} matched-other-sites={other_sites} updated={updated} "
-          f"already-current={in_sync} created={created} skipped-ambiguous={ambiguous}"
+          f"already-current={in_sync} created={created} moved-into-section={moved} "
+          f"skipped-ambiguous={ambiguous}"
           + (f" not-created(cap {config.MIRROR_MAX_CREATES})={capped}" if capped else "")
           + ("  (dry run — nothing written)" if asana.dry_run else ""))
+    if moved < len(moves):
+        raise MirrorStop(f"{len(moves) - moved} of {len(moves)} task(s) didn't move into "
+                         f"{new_section!r} (see the '!' lines above). They stay where they "
+                         f"are and the next run tries again.")
 
 
 def main() -> None:

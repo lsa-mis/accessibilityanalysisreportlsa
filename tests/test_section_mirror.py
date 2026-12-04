@@ -1,9 +1,11 @@
 """Checks for the inventory-section → Asana project mirror (asana_sync.section_mirror)."""
 
 import io
+import json
 import os
 import sys
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import ANY, patch
@@ -25,8 +27,11 @@ WP_FIELDS = {TARGET: {"gid": "F-wp-target", "type": "number"},
              "Status": {"gid": "F-wp-status", "type": "enum"}}
 
 
-def cf(gid, number=None, text=None):
-    return {"gid": gid, "number_value": number, "text_value": text}
+def cf(gid, number=None, text=None, display=None):
+    """A task's custom field as Asana returns it; display_value is set
+    whenever the field holds anything."""
+    shown = display or text or (None if number is None else str(number))
+    return {"gid": gid, "number_value": number, "text_value": text, "display_value": shown}
 
 
 def inventory_task(gid, url, target=None, pages=None, section="S-wordpress", completed=False,
@@ -53,6 +58,8 @@ class FakeAsana:
         self.inv_fields = INV_FIELDS if inv_fields is None else inv_fields
         self.dry_run = dry_run
         self.updates, self.creates = [], []
+        self.sections_made, self.moves = [], []
+        self.extra_fields = {}  # project gid -> extra task fields asked for
 
     def resolve_project(self, *, project_gid, project_name, workspace_gid):
         return {"gid": project_gid, "name": "Inventory" if project_gid == INV else "WordPress"}
@@ -63,7 +70,8 @@ class FakeAsana:
     def section_map(self, gid):
         return {"WordPress": "S-wordpress", "AEM": "S-aem"} if gid == INV else {"Intake": "S-intake"}
 
-    def list_tasks(self, gid):
+    def list_tasks(self, gid, extra_fields=""):
+        self.extra_fields[gid] = extra_fields
         return self.inventory if gid == INV else self.wordpress
 
     def batch_update_tasks(self, updates):
@@ -74,8 +82,17 @@ class FakeAsana:
         self.creates.extend((project_gid, name, fields, section_gid) for name, fields in tasks)
         return len(tasks)
 
+    def create_section(self, project_gid, name):
+        # Like AsanaClient: a dry run only logs it, so there's no gid back.
+        self.sections_made.append((project_gid, name))
+        return None if self.dry_run else "S-made"
 
-DS_RSE = {"name": "DS/RSE", "tags": ["rse", "wp-digitalscholarship", "omeka"],
+    def batch_move_tasks(self, moves):
+        self.moves.extend(moves)
+        return len(moves)
+
+
+DS_RSE ={"name": "DS/RSE", "tags": ["rse", "wp-digitalscholarship", "omeka"],
           "project_gid": WP, "new_task_section": ""}
 
 
@@ -382,6 +399,173 @@ class TaggedMirrorTest(unittest.TestCase):
                                           "F-wp-url": "https://rse.lsa.umich.edu/"}, None)])
 
 
+DS_FIELDS = {TARGET: {"gid": "F-wp-target", "type": "number"},
+             PAGES: {"gid": "F-wp-pages", "type": "number"},
+             "public url": {"gid": "F-wp-url", "type": "text"},
+             "DS/RSE Status": {"gid": "F-wp-status", "type": "enum"}}
+UNCATEGORIZED = "Uncategorized sites (Siteimprove)"
+
+
+def rse_site(gid, url):
+    return inventory_task(gid, url, target=95, pages=10, section="S-rse", tags="RSE")
+
+
+def ds_board_task(gid, name, url=None, status=None, section="Untitled section", **more):
+    """A DS/RSE board task whose numbers are already current (95 / 10), in
+    the board's catch-all section unless another is given. more: other task
+    fields, e.g. assignee or due_on."""
+    return {"gid": gid, "name": name, "completed": False,
+            "custom_fields": [cf("F-wp-target", 95), cf("F-wp-pages", 10),
+                              cf("F-wp-url", text=url), cf("F-wp-status", display=status)],
+            "memberships": [{"project": {"gid": WP},
+                             "section": {"gid": f"S-{section}", "name": section}}],
+            **more}
+
+
+class NewTaskSectionTest(unittest.TestCase):
+    def run_ds(self, fake, section=UNCATEGORIZED):
+        return run_mirror(fake, entry={**DS_RSE, "new_task_section": section})
+
+    def test_section_name_matches_in_any_letter_case(self):
+        fake = FakeAsana(
+            inventory=[inventory_task("I1", "https://b.lsa.umich.edu/", target=95.5, pages=3)],
+            wordpress=[])
+        run_mirror(fake, new_task_section=" intake ")
+        self.assertEqual(fake.creates[0][3], "S-intake")
+        self.assertEqual(fake.sections_made, [])
+
+    def test_missing_section_is_made_and_new_tasks_go_in_it(self):
+        fake = FakeAsana(inventory=[rse_site("I1", "https://rse.lsa.umich.edu/")],
+                         wordpress=[], wp_fields=DS_FIELDS)
+        self.run_ds(fake)
+        self.assertEqual(fake.sections_made, [(WP, UNCATEGORIZED)])
+        self.assertEqual([(name, section) for _p, name, _f, section in fake.creates],
+                         [("https://rse.lsa.umich.edu/", "S-made")])
+
+    def test_section_is_not_made_when_nothing_goes_in_it(self):
+        fake = FakeAsana(
+            inventory=[rse_site("I1", "https://rse.lsa.umich.edu/")],
+            wordpress=[ds_board_task("W1", "RSE site - a11y", url="https://rse.lsa.umich.edu/")],
+            wp_fields=DS_FIELDS)
+        self.run_ds(fake)
+        self.assertEqual((fake.sections_made, fake.moves, fake.creates), ([], [], []))
+
+    def test_moves_in_tasks_the_mirror_made_that_nobody_has_touched(self):
+        urls = ["https://a.lsa.umich.edu/", "https://b.lsa.umich.edu/",
+                "https://c.lsa.umich.edu/", "https://d.lsa.umich.edu/"]
+        board = [
+            # Made by the mirror before the section existed: named by the URL,
+            # the same URL in public url, nothing else filled in.
+            ds_board_task("W1", urls[0], url=urls[0]),
+            # Made by hand: named after the site.
+            ds_board_task("W2", "Site B - a11y", url=urls[1]),
+            # Named by the URL, but someone has filled in another column.
+            ds_board_task("W3", urls[2], url=urls[2], status="In progress"),
+            # Named by the URL, but public url holds the URL written another way.
+            ds_board_task("W4", urls[3], url="d.lsa.umich.edu"),
+        ]
+        fake = FakeAsana(inventory=[rse_site(f"I{i}", u) for i, u in enumerate(urls)],
+                         wordpress=board, wp_fields=DS_FIELDS)
+        out = self.run_ds(fake)
+        self.assertEqual(fake.sections_made, [(WP, UNCATEGORIZED)])
+        self.assertEqual(fake.moves, [("W1", urls[0], "S-made")])
+        self.assertEqual((fake.updates, fake.creates), ([], []))
+        self.assertIn("moved-into-section=1", out)
+        self.assertIn(f"{urls[2]} (another column filled in)", out)
+
+    def test_tasks_filed_in_a_section_stay_there(self):
+        url = "https://a.lsa.umich.edu/"
+        fake = FakeAsana(inventory=[rse_site("I1", url)],
+                         wordpress=[ds_board_task("W1", url, url=url, section="Group A")],
+                         wp_fields=DS_FIELDS)
+        out = self.run_ds(fake)
+        self.assertEqual((fake.sections_made, fake.moves), ([], []))
+        self.assertIn("in sections someone picked and stay there ('Group A': 1)", out)
+
+    def test_tasks_someone_worked_on_stay_where_they_are(self):
+        url = "https://a.lsa.umich.edu/"
+        signs = [("assigned", {"assignee": {"gid": "U1"}}),
+                 ("has a due date", {"due_on": "2026-12-10"}),
+                 ("has a due date", {"due_at": "2026-12-10T17:00:00.000Z"}),
+                 ("has a start date", {"start_on": "2026-12-01"}),
+                 ("has a description", {"notes": "Same site as Harmonizing Change"}),
+                 ("tagged", {"tags": [{"gid": "T1"}]}),
+                 ("has subtasks", {"num_subtasks": 2}),
+                 ("completed", {"completed": True})]
+        for why, fields in signs:
+            with self.subTest(fields=fields):
+                fake = FakeAsana(inventory=[rse_site("I1", url)],
+                                 wordpress=[ds_board_task("W1", url, url=url, **fields)],
+                                 wp_fields=DS_FIELDS)
+                out = self.run_ds(fake)
+                self.assertEqual((fake.sections_made, fake.moves), ([], []))
+                self.assertIn(f"{url} ({why})", out)
+
+    def test_task_fields_that_show_hand_work_are_asked_for(self):
+        fake = FakeAsana(inventory=[], wordpress=[], wp_fields=DS_FIELDS)
+        self.run_ds(fake)
+        self.assertEqual(fake.extra_fields[WP], mirror._HAND_WORK_FIELDS)
+        for field in ("assignee", "due_on", "due_at", "notes", "tags", "num_subtasks"):
+            self.assertIn(field, mirror._HAND_WORK_FIELDS.split(","))
+        plain = FakeAsana(inventory=[], wordpress=[])
+        run_mirror(plain)  # no new-task section: nothing can move
+        self.assertEqual(plain.extra_fields[WP], "")
+
+    def test_an_untouched_task_still_outside_the_section_moves_on_a_later_run(self):
+        # The section is there already (a move may have failed last time).
+        url = "https://a.lsa.umich.edu/"
+        fake = FakeAsana(inventory=[rse_site("I1", url)],
+                         wordpress=[ds_board_task("W1", url, url=url)], wp_fields=DS_FIELDS)
+        self.run_ds(fake, section="Intake")
+        self.assertEqual(fake.sections_made, [])
+        self.assertEqual(fake.moves, [("W1", url, "S-intake")])
+
+    def test_tasks_already_in_the_section_are_left_alone(self):
+        url = "https://a.lsa.umich.edu/"
+        fake = FakeAsana(inventory=[rse_site("I1", url)],
+                         wordpress=[ds_board_task("W1", url, url=url, section="Intake")],
+                         wp_fields=DS_FIELDS)
+        out = self.run_ds(fake, section="intake")
+        self.assertEqual((fake.sections_made, fake.moves), ([], []))
+        self.assertNotIn("stay there", out)
+
+    def test_a_move_that_doesnt_go_through_is_reported(self):
+        class OneMoveFails(FakeAsana):
+            def batch_move_tasks(self, moves):
+                super().batch_move_tasks(moves)
+                return len(moves) - 1
+
+        urls = ["https://a.lsa.umich.edu/", "https://b.lsa.umich.edu/"]
+        fake = OneMoveFails(
+            inventory=[rse_site("I1", urls[0]), rse_site("I2", urls[1]),
+                       rse_site("I3", "https://new.lsa.umich.edu/")],
+            wordpress=[ds_board_task(f"W{i}", u, url=u) for i, u in enumerate(urls)],
+            wp_fields=DS_FIELDS)
+        with self.assertRaises(mirror.MirrorStop) as stop:
+            self.run_ds(fake)
+        self.assertIn("1 of 2 task(s) didn't move", str(stop.exception))
+        self.assertIn("next run tries again", str(stop.exception))
+        self.assertEqual(len(fake.creates), 1)  # the new site was still made
+
+    def test_dry_run_only_previews_the_section(self):
+        fake = FakeAsana(inventory=[rse_site("I1", "https://rse.lsa.umich.edu/")],
+                         wordpress=[], wp_fields=DS_FIELDS, dry_run=True)
+        out = self.run_ds(fake)
+        self.assertIn("not there yet; made when first needed", out)
+        self.assertEqual(len(fake.creates), 1)
+
+    def test_live_run_stops_before_making_tasks_when_the_section_cant_be_made(self):
+        class NoSection(FakeAsana):
+            def create_section(self, project_gid, name):
+                return None
+
+        fake = NoSection(inventory=[rse_site("I1", "https://rse.lsa.umich.edu/")],
+                         wordpress=[], wp_fields=DS_FIELDS)
+        with self.assertRaises(mirror.MirrorStop):
+            self.run_ds(fake)
+        self.assertEqual((fake.creates, fake.moves), ([], []))
+
+
 class MirrorConfigTest(unittest.TestCase):
     def test_each_mirror_reads_its_own_repo_variable(self):
         expected = {"WordPress": ("WORDPRESS_SITES_ASANA_BOARD", "1220680644704927"),
@@ -406,6 +590,12 @@ class MirrorConfigTest(unittest.TestCase):
         self.assertEqual(sorted(ds_rse["tags"]), ["omeka", "rse", "wp-digitalscholarship"])
         self.assertNotIn("section", ds_rse)
 
+    def test_new_ds_rse_tasks_go_to_the_uncategorized_section(self):
+        ds_rse = next(m for m in config.SECTION_MIRRORS if mirror.mirror_name(m) == "DS/RSE")
+        self.assertEqual(ds_rse["new_task_section"],
+                         (os.environ.get("DS_RSE_MIRROR_SECTION") or "").strip()
+                         or "Uncategorized sites (Siteimprove)")
+
 
 class BatchCreateTest(unittest.TestCase):
     def test_creates_tasks_through_the_batch_api(self):
@@ -419,13 +609,180 @@ class BatchCreateTest(unittest.TestCase):
             "relative_path": "/tasks", "method": "post",
             "data": {"name": "https://b.lsa.umich.edu/", "projects": ["P"],
                      "custom_fields": {"F": 1},
-                     "memberships": [{"project": "P", "section": "S"}]}}]})
+                     "memberships": [{"project": "P", "section": "S"}]}}]},
+            safe_to_repeat=False)
+
+    def test_moves_tasks_through_the_batch_api(self):
+        client = AsanaClient("token", dry_run=False, write_delay=0)
+        reply = {"data": [{"status_code": 200}]}
+        with patch.object(client, "_request", return_value=reply) as request, \
+                redirect_stdout(io.StringIO()):
+            moved = client.batch_move_tasks([("T1", "https://b.lsa.umich.edu/", "S")])
+        self.assertEqual(moved, 1)
+        request.assert_called_once_with("POST", "/batch", {"actions": [{
+            "relative_path": "/sections/S/addTask", "method": "post", "data": {"task": "T1"}}]},
+            safe_to_repeat=True)
 
     def test_dry_run_sends_nothing(self):
         client = AsanaClient("token", dry_run=True, write_delay=0)
         with patch.object(client, "_request") as request, redirect_stdout(io.StringIO()):
             self.assertEqual(client.batch_create_tasks("P", [("https://b.lsa.umich.edu/", {})]), 1)
         request.assert_not_called()
+
+    def send(self, call, replies):
+        """Run call(client) with _request answering replies in turn; returns
+        (result, the actions of each POST /batch, what went to stderr)."""
+        client = AsanaClient("token", dry_run=False, write_delay=0)
+        with patch.object(client, "_request", side_effect=replies) as request, \
+                patch("asana_sync.asana_client.time.sleep"), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            result = call(client)
+        sent = [[a["data"] for a in c.args[2]["actions"]] for c in request.call_args_list]
+        return result, sent, err.getvalue()
+
+    def test_moves_that_hit_a_server_error_are_tried_again(self):
+        moved, sent, _err = self.send(
+            lambda c: c.batch_move_tasks([("T1", "a", "S"), ("T2", "b", "S")]),
+            [{"data": [{"status_code": 200}, {"status_code": 503}]},
+             {"data": [{"status_code": 200}]}])
+        self.assertEqual(moved, 2)
+        self.assertEqual(sent, [[{"task": "T1"}, {"task": "T2"}], [{"task": "T2"}]])
+
+    def test_moves_still_failing_after_two_retries_are_reported(self):
+        moved, sent, err = self.send(lambda c: c.batch_move_tasks([("T1", "a", "S")]),
+                                     [{"data": [{"status_code": 503}]}] * 3)
+        self.assertEqual((moved, len(sent)), (0, 3))
+        self.assertIn("! batch item failed (503) for 'a'", err)
+
+    def test_rate_limited_actions_are_sent_again_in_every_kind_of_batch(self):
+        # A 429 means Asana didn't act on the action, so even a create is safe.
+        batches = {
+            "updates": lambda c: c.batch_update_tasks([("T1", "a", {}), ("T2", "b", {})]),
+            "creates": lambda c: c.batch_create_tasks("P", [("a", {}), ("b", {})]),
+            "moves": lambda c: c.batch_move_tasks([("T1", "a", "S"), ("T2", "b", "S")]),
+        }
+        for kind, call in batches.items():
+            with self.subTest(batch=kind):
+                done, sent, _err = self.send(
+                    call, [{"data": [{"status_code": 200}, {"status_code": 429}]},
+                           {"data": [{"status_code": 200}]}])
+                self.assertEqual(done, 2)
+                self.assertEqual(len(sent), 2)
+                self.assertEqual(sent[1], sent[0][1:])  # only the rate-limited one again
+
+    def test_a_rate_limited_action_gets_three_more_tries(self):
+        created, sent, err = self.send(lambda c: c.batch_create_tasks("P", [("a", {})]),
+                                       [{"data": [{"status_code": 429}]}] * 4)
+        self.assertEqual((created, len(sent)), (0, 4))
+        self.assertIn("! batch item failed (429) for 'a'", err)
+
+    def test_a_rate_limited_action_waits_as_long_as_asana_asks(self):
+        client = AsanaClient("token", dry_run=False, write_delay=0)
+        limited = {"status_code": 429, "headers": {"Retry-After": "30"}}
+        with patch.object(client, "_request",
+                          side_effect=[{"data": [limited]}, {"data": [{"status_code": 200}]}]), \
+                patch("asana_sync.asana_client.time.sleep") as sleep, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(client.batch_update_tasks([("T1", "a", {})]), 1)
+        sleep.assert_called_once_with(30.0)
+
+    def test_a_move_asana_refuses_is_not_tried_again(self):
+        moved, sent, err = self.send(lambda c: c.batch_move_tasks([("T1", "a", "S")]),
+                                     [{"data": [{"status_code": 403}]}])
+        self.assertEqual((moved, len(sent)), (0, 1))
+        self.assertIn("! batch item failed (403) for 'a'", err)
+
+    def test_a_create_is_never_sent_twice(self):
+        # A create that failed with a server error may still have gone through.
+        created, sent, err = self.send(lambda c: c.batch_create_tasks("P", [("a", {})]),
+                                       [{"data": [{"status_code": 503}]}])
+        self.assertEqual((created, len(sent)), (0, 1))
+        self.assertIn("! batch item failed (503) for 'a'", err)
+
+    def test_an_action_with_no_status_back_counts_as_failed(self):
+        updated, _sent, err = self.send(
+            lambda c: c.batch_update_tasks([("T1", "a", {}), ("T2", "b", {})]),
+            [{"data": [{"status_code": 200}]}])
+        self.assertEqual(updated, 1)
+        self.assertIn("! batch item failed (None) for 'b'", err)
+
+    def test_task_list_asks_for_each_sections_project_and_any_extra_fields(self):
+        client = AsanaClient("token", dry_run=False, write_delay=0)
+        with patch.object(client, "_paginate", return_value=[]) as paginate:
+            client.list_tasks("P")
+            client.list_tasks("P", extra_fields="assignee,due_on")
+        plain, extra = (c.args[1]["opt_fields"].split(",") for c in paginate.call_args_list)
+        self.assertIn("memberships.project.gid", plain)
+        self.assertNotIn("assignee", plain)
+        self.assertEqual(extra[-2:], ["assignee", "due_on"])
+
+
+def http_error(code):
+    return urllib.error.HTTPError("https://app.asana.com/api/1.0/x", code, "error", {},
+                                  io.BytesIO(b'{"errors": []}'))
+
+
+def http_reply(payload):
+    return io.BytesIO(json.dumps(payload).encode())
+
+
+class RetryPolicyTest(unittest.TestCase):
+    """What gets sent again after an error, checked where requests leave the
+    client (urlopen), so a retry anywhere on the way out is counted."""
+
+    def send(self, call, answers):
+        """(what call returned or the AsanaError it raised, requests sent)."""
+        client = AsanaClient("token", dry_run=False, write_delay=0)
+        with patch("asana_sync.asana_client.urllib.request.urlopen",
+                   side_effect=answers) as urlopen, \
+                patch("asana_sync.asana_client.time.sleep"), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            try:
+                result = call(client)
+            except AsanaError as exc:
+                result = exc
+        return result, urlopen.call_count
+
+    def test_creates_are_not_sent_again_after_a_server_error(self):
+        creates = {
+            "batch of tasks": lambda c: c.batch_create_tasks("P", [("https://a.lsa.umich.edu/", {})]),
+            "task": lambda c: c.create_task("P", "https://a.lsa.umich.edu/", {}, None, None),
+            "section": lambda c: c.create_section("P", "Uncategorized sites (Siteimprove)"),
+            "field": lambda c: c.create_text_field("W", "P", "public url"),
+        }
+        for what, call in creates.items():
+            for code in (500, 502, 503, 504):
+                with self.subTest(create=what, status=code):
+                    result, sent = self.send(call, [http_error(code), http_reply({"data": {}})])
+                    self.assertEqual(sent, 1)
+                    self.assertIsInstance(result, AsanaError)
+                    self.assertIn("Not sent again", str(result))
+
+    def test_a_create_turned_away_by_the_rate_limit_is_sent_again(self):
+        # A 429 means Asana didn't act on the request, so it can't double up.
+        result, sent = self.send(lambda c: c.batch_create_tasks("P", [("x", {})]),
+                                 [http_error(429), http_reply({"data": [{"status_code": 201}]})])
+        self.assertEqual((result, sent), (1, 2))
+
+    def test_requests_safe_to_repeat_are_sent_again_after_a_server_error(self):
+        ok = {"data": [{"status_code": 200}]}
+        safe = {
+            "task list": (lambda c: c.list_tasks("P"), {"data": []}, []),
+            "batch of updates": (lambda c: c.batch_update_tasks([("T1", "a", {})]), ok, 1),
+            "batch of moves": (lambda c: c.batch_move_tasks([("T1", "a", "S")]), ok, 1),
+            "field update": (lambda c: c.update_task_fields("T1", "a", {"F": 1}), {"data": {}},
+                             None),
+        }
+        for what, (call, payload, expected) in safe.items():
+            with self.subTest(request=what):
+                result, sent = self.send(call, [http_error(503), http_reply(payload)])
+                self.assertEqual((result, sent), (expected, 2))
+
+    def test_a_refused_request_is_never_sent_again(self):
+        result, sent = self.send(lambda c: c.batch_move_tasks([("T1", "a", "S")]),
+                                 [http_error(403), http_reply({"data": []})])
+        self.assertEqual(sent, 1)
+        self.assertIsInstance(result, AsanaError)
 
 
 if __name__ == "__main__":
