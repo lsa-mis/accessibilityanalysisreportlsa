@@ -575,19 +575,24 @@ class NewTaskTypeTest(unittest.TestCase):
                   "new_task_type": "milestone"}
 
     def make_fake(self):
-        # a.lsa is already in the project as a plain task; b.lsa is missing.
+        # a.lsa is already in the project as a plain task and c.lsa as a
+        # milestone with current numbers; b.lsa is missing.
         return FakeAsana(
             inventory=[inventory_task("I1", "https://a.lsa.umich.edu/", target=97.5, pages=12),
-                       inventory_task("I2", "https://b.lsa.umich.edu/", target=90, pages=3)],
+                       inventory_task("I2", "https://b.lsa.umich.edu/", target=90, pages=3),
+                       inventory_task("I3", "https://c.lsa.umich.edu/", target=88, pages=4)],
             wordpress=[{**wordpress_task("W1", "https://a.lsa.umich.edu/", target=80, pages=12),
-                        "resource_subtype": "default_task"}])
+                        "resource_subtype": "default_task"},
+                       {**wordpress_task("W2", "https://c.lsa.umich.edu/", target=88, pages=4),
+                        "resource_subtype": "milestone"}])
 
     def test_missing_sites_are_made_as_milestones(self):
         fake = self.make_fake()
         out = run_mirror(fake, entry=self.MILESTONES)
         self.assertEqual(fake.created_as, [("https://b.lsa.umich.edu/", "milestone")])
         self.assertIn("+ https://b.lsa.umich.edu/  [milestone; ", out)
-        self.assertIn("new tasks are made as milestones (0 of the 1 already in the project are)",
+        # Counts what's on the board before this run's milestone is made.
+        self.assertIn("new tasks are made as milestones (1 of the 2 already in the project are)",
                       out)
 
     def test_tasks_already_there_keep_their_type(self):
