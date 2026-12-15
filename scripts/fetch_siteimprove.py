@@ -57,9 +57,12 @@ LEVEL_KEYS = ("A", "AA", "AAA", "ARIA", "BP")
 # the API does return: each check is worth an equal share of the accessibility
 # score (90 points across the 57 WCAG 2.1 checks, 10 across the 19 best-practice
 # checks, ARIA and Siteimprove's own), times ln(1 + failed) / ln(1 + checked),
-# where checked = failed + passed. Checked against Siteimprove's exports for
-# Psychology and the College Site of LSA (December 2026): every value matched
-# to the hundredth except colour contrast, which Siteimprove scores another way.
+# where checked = failed + passed. Checked against every row of Siteimprove's
+# exports for American Culture, Psychology and the College Site of LSA
+# (December 2026, tests/fixtures/siteimprove-points.csv): all 69 non-contrast
+# values match to the hundredth. No count-based formula reproduces colour
+# contrast; Siteimprove likely weighs how far each text misses the required
+# ratio, which the API doesn't expose, so contrast gets no points.
 POINTS_PER_WCAG_CHECK = 90 / 57
 POINTS_PER_BEST_PRACTICE_CHECK = 10 / 19
 # Checks given no points, with the reason the dashboard shows.

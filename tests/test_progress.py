@@ -1,4 +1,5 @@
 import copy
+import csv
 import gzip
 import io
 import json
@@ -339,23 +340,36 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(tag_rules[10]["total_occurrences"], 7)
         self.assertEqual(tag_rules[10]["sites_affected"], 1)
 
-    def test_points_match_siteimprove_issues_table_exports(self):
-        # (rule, conformance, failed, passed, "Points you can gain") from Siteimprove's
-        # Issues table exports for Psychology and the College Site of LSA, December 2026,
-        # with each check's passed count from the API.
-        cases = [
-            (111, "aaa", 180574, 9542, 1.57), (84, "a", 16, 2, 1.52), (2, "a", 1212, 10424, 1.20),
-            (11, "a", 1325, 333083, 0.89), (57, "aria", 473354, 7531, 0.53), (60, "si", 1, 0, 0.53),
-            (53, "si", 934, 2910, 0.44), (72, "si", 4, 32415, 0.08), (73, "aaa", 16107, 13982, 1.48),
-            (77, "a", 203, 2530, 1.06), (1, "a", 1, 2016, 0.14), (59, "si", 1, 2016, 0.05),
-            (18, "aria", 18, 5964, 0.18), (61, "si", 3, 2013, 0.10),
-        ]
-        for rule_id, conformance, failed, passed, expected in cases:
-            self.assertEqual(fetch.points_you_can_gain(rule_id, conformance, failed, passed), expected, f"rule {rule_id}")
+    def test_points_match_every_row_of_siteimprove_exports(self):
+        # Every row of Siteimprove's Issues table exports ("Points you can gain") for American
+        # Culture, Psychology and the College Site of LSA, December 2026, with each check's
+        # failed and passed counts from the API at the same time (the API diagnostic).
+        path = Path(__file__).resolve().parent / "fixtures" / "siteimprove-points.csv"
+        with path.open(encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(len(rows), 75)
+        matched = 0
+        for row in rows:
+            rule_id = int(row["rule_id"])
+            points = fetch.points_you_can_gain(rule_id, row["conformance"], int(row["failed"]), int(row["passed"]))
+            with self.subTest(site=row["site"], check=row["check"]):
+                if rule_id in fetch.NO_POINTS_RULES:
+                    # Colour contrast: no count-based formula reproduces Siteimprove's value.
+                    self.assertIsNone(points)
+                else:
+                    self.assertEqual(points, float(row["siteimprove_points"]))
+                    matched += 1
+        self.assertEqual(matched, 69, "every non-contrast row matches Siteimprove to the hundredth")
+
+    def test_points_edge_cases(self):
         # Colour contrast and the WCAG 2.2-only check get no points, with a reason.
         self.assertIsNone(fetch.points_you_can_gain(69, "aa", 164, 363828))
         self.assertIsNone(fetch.points_you_can_gain(113, "aa", 29154, 160962))
         self.assertTrue(fetch.NO_POINTS_RULES[69])
+        self.assertTrue(fetch.NO_POINTS_RULES[113])
+        # A check that never passed is worth its full share.
+        self.assertEqual(fetch.points_you_can_gain(60, "si", 1, 0), 0.53)
+        self.assertEqual(fetch.points_you_can_gain(84, "a", 3, 0), 1.58)
         # Unknown passed counts or bad input give no points, never a guess.
         self.assertIsNone(fetch.points_you_can_gain(2, "a", 1212, None))
         self.assertIsNone(fetch.points_you_can_gain(2, "a", 0, 10))
