@@ -540,7 +540,7 @@ function renderProblems(rows, filtered, allRows = rows) {
     chip(`<strong class="tnum">${fmtNumber(r.occurrences)}</strong> times`),
     r.pointsPerSite === null ? "" : chip(`<strong class="tnum">${fmtPoints(r.pointsPerSite)}</strong> points per site`, "points"),
     chip(escapeHtml(ProblemsCore.audienceName(r.audience, guide)), "who"),
-  ].filter(Boolean).join(`<span class="sr-only">, </span>`);
+  ].filter(Boolean).join(`<span class="sr-only">,</span> `);
   const max = Math.max(1e-9, ...list.map(barValue));
   const selected = list.find(r => r.id === state.problemSelected) || list[0];
   $("problem-list").innerHTML = list.length ? list.map(r => {

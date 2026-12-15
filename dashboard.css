@@ -105,10 +105,11 @@
 .problem-btn[aria-pressed="true"] { border: 2px solid var(--navy); background: #F3F8FD; box-shadow: inset 5px 0 0 var(--navy); }
 .problem-btn__top { display: flex; gap: 8px; justify-content: space-between; align-items: flex-start; font-size: 15px; }
 .problem-btn .bar { height: 8px; }
-.problem-btn__meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; }
-/* A problem's figures as separate chips, easier to tell apart than a dotted line. */
+.problem-btn__meta { display: block; font-size: 13px; }
+/* A problem's figures as separate chips, easier to tell apart than a dotted line. Inline
+   blocks with real spaces between them, so copied text and screen readers keep the spaces. */
 .meta-chip {
-  display: inline-flex; align-items: baseline; gap: 4px; padding: 2px 10px; border-radius: 999px;
+  display: inline-block; margin: 2px 2px 2px 0; padding: 2px 10px; border-radius: 999px;
   background: #EEF2F6; color: var(--muted); line-height: 1.5; white-space: nowrap;
 }
 .meta-chip strong { color: var(--ink); font-weight: 700; }
