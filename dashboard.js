@@ -531,7 +531,16 @@ function renderProblems(rows, filtered, allRows = rows) {
     b.setAttribute("aria-pressed", String(b.dataset.sort === sortBy));
   }
   const list = ProblemsCore.sortRows(rows.filter(r => !state.problemAudience || r.audience === state.problemAudience), sortBy);
-  const barValue = r => sortBy === "sites" ? r.sitesAffected : sortBy === "points" ? (r.pointsMedian || 0) : r.occurrences;
+  // The bar shows what the list is sorted by: for points, the points added up over the sites in view.
+  const barValue = r => sortBy === "sites" ? r.sitesAffected : sortBy === "points" ? (r.pointsTotal || 0) : r.occurrences;
+  // Each figure in its own chip; the hidden commas give screen readers a pause between them.
+  const chip = (html, kind) => `<span class="meta-chip${kind ? " meta-chip--" + kind : ""}">${html}</span>`;
+  const metaChips = r => [
+    chip(`<strong class="tnum">${fmtNumber(r.sitesAffected)}</strong> site${r.sitesAffected === 1 ? "" : "s"}${perSite && filteredCount ? ` <span class="tnum">(${Math.round(r.sitesAffected / filteredCount * 100)}%)</span>` : ""}`),
+    chip(`<strong class="tnum">${fmtNumber(r.occurrences)}</strong> times`),
+    r.pointsPerSite === null ? "" : chip(`<strong class="tnum">${fmtPoints(r.pointsPerSite)}</strong> points per site`, "points"),
+    chip(escapeHtml(ProblemsCore.audienceName(r.audience, guide)), "who"),
+  ].filter(Boolean).join(`<span class="sr-only">, </span>`);
   const max = Math.max(1e-9, ...list.map(barValue));
   const selected = list.find(r => r.id === state.problemSelected) || list[0];
   $("problem-list").innerHTML = list.length ? list.map(r => {
@@ -539,8 +548,7 @@ function renderProblems(rows, filtered, allRows = rows) {
     return `<li><button type="button" class="problem-btn" data-problem="${escapeHtml(r.id)}" aria-pressed="${selected && r.id === selected.id}">
       <span class="problem-btn__top"><strong>${escapeHtml(r.name)}</strong><span class="pill-row" style="flex:none"><span class="pill pill-flat">${escapeHtml(r.level)}</span><span class="chev" aria-hidden="true"></span></span></span>
       <span class="bar" aria-hidden="true"><span style="width:${(v / max * 100).toFixed(1)}%"></span></span>
-      <span class="problem-btn__meta"><strong class="tnum">${fmtNumber(r.sitesAffected)} sites</strong>${perSite && filteredCount ? ` (${Math.round(r.sitesAffected / filteredCount * 100)}%)` : ""}
-        <span class="muted">· ${fmtNumber(r.occurrences)} times${r.pointsMedian === null ? "" : ` · median <span class="tnum">${fmtPoints(r.pointsMedian)}</span> points per site`} · ${escapeHtml(ProblemsCore.audienceName(r.audience, guide))}</span></span>
+      <span class="problem-btn__meta">${metaChips(r)}</span>
     </button></li>`;
   }).join("") : `<li class="empty">No problems match these filters.</li>`;
 
@@ -567,12 +575,12 @@ function renderProblems(rows, filtered, allRows = rows) {
       <td class="num tnum">${fmtNumber(part.total)}${totalNote ? ` <span class="muted">${totalNote}</span>` : ""}</td>
       <td>${part.pct === null ? `<span class="muted">Not available</span>` : `<span class="share-cell"><span class="bar" aria-hidden="true"><span style="width:${part.pct}%"></span></span><strong class="tnum">${part.pct === 0 && part.issue > 0 ? "<0.1%" : shareText(part.pct)}</strong></span>`}</td></tr>` : "";
   // Top sites follow the problem sort: most points first when sorting by points, else most cases.
-  const bySitePoints = sortBy === "points" && selected.pointsMedian !== null;
+  const bySitePoints = sortBy === "points" && selected.pointsPerSite !== null;
   const ordered = bySitePoints ? sites.slice().sort((a, b) => (b.points ?? -1) - (a.points ?? -1) || b.occurrences - a.occurrences) : sites;
   const shown = state.problemShowAll ? ordered : ordered.slice(0, 8);
-  const pointsBox = !pointsOn ? "" : `<div class="stat-box"><span class="label">Points you can gain</span><span class="value tnum">${fmtPoints(selected.pointsMedian)}</span>
-      <span class="muted">${selected.pointsMedian === null ? escapeHtml(selected.pointsNote || "Not calculated for these sites yet.")
-        : `per site toward the site target score: the median across ${fmtNumber(selected.pointsSites)} site${selected.pointsSites === 1 ? "" : "s"} (average ${fmtPoints(selected.pointsMean)}).${selected.pointsNote ? " " + escapeHtml(selected.pointsNote) : ""}`}</span></div>`;
+  const pointsBox = !pointsOn ? "" : `<div class="stat-box"><span class="label">Points you can gain</span><span class="value tnum">${fmtPoints(selected.pointsPerSite)}</span>
+      <span class="muted">${selected.pointsPerSite === null ? escapeHtml(selected.pointsNote || "Not calculated for these sites yet.")
+        : `per site toward the site target score, across ${fmtNumber(selected.pointsSites)} site${selected.pointsSites === 1 ? "" : "s"} in view.${selected.pointsNote ? " " + escapeHtml(selected.pointsNote) : ""}`}</span></div>`;
   const byPlatform = ProblemsCore.groupCounts(sites, s => s.platform, 6);
   const byArea = ProblemsCore.groupCounts(sites, s => (s.tags || []).map(prettyTag).filter(t => !/^(wp|wp-.*|aem|lsa|custom sites|google-sites|omeka|cpanel|openshift|rails)$/i.test(t)), 6);
   const bars = (items, color) => items.length ? items.map(i => {

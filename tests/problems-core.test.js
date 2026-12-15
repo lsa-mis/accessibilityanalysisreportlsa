@@ -119,27 +119,31 @@ test("issue type filter keeps only the chosen levels, and shares still count eve
   assert.equal(P.shares(link, rows, [...sites.values()]).occurrences.total, 86, "the share's total uses every target row, not the filtered list");
 });
 
-test("points you can gain: median and average per site in view (never added up) drive the points sort", () => {
+test("points you can gain: shown per site, added up over the sites in view for the points sort", () => {
   const scored = [
     { rule_id: 1, title: "Link text", level: "A", sites: [[10, 40, 30, 0.89], [11, 15, 9, 0.71], [12, 3, 1, 0.2], [99, 5, 1, 1.2]] },
-    { rule_id: 2, title: "Landmarks", level: "ARIA", sites: [[12, 30, 5, 0.53]] },
+    { rule_id: 2, title: "Landmarks", level: "ARIA", sites: [[12, 30, 5, 1.58]] },
     { rule_id: 4, title: "Contrast", level: "AA", points_note: "Siteimprove scores colour contrast its own way.", sites: [[10, 900, 9, null], [11, 800, 8, null]] },
     { rule_id: 5, title: "Old snapshot", level: "A", sites: [[12, 2, 2]] },
   ];
   const rows = P.aggregate(scored, sites, guide);
   const row = id => rows.find(r => r.id === id);
-  assert.equal(row("1").pointsMedian, 0.71, "median of 0.89, 0.71 and 0.2; site 99 is not in view");
-  assert.equal(row("1").pointsMean, 0.6, "average, not the 1.8 sum");
+  assert.equal(row("1").pointsPerSite, 0.6, "0.89, 0.71 and 0.2 over 3 sites; site 99 is not in view");
+  assert.ok(Math.abs(row("1").pointsTotal - 1.8) < 1e-9, "added up for the sort");
   assert.equal(row("1").pointsSites, 3);
   assert.deepEqual(row("1").sites.map(s => s.points), [0.89, 0.71, 0.2]);
-  assert.equal(row("2").pointsMedian, 0.53);
-  assert.equal(row("4").pointsMedian, null, "no site has points: unknown, not zero");
+  assert.equal(row("2").pointsPerSite, 1.58);
+  assert.equal(row("4").pointsPerSite, null, "no site has points: unknown, not zero");
+  assert.equal(row("4").pointsTotal, null);
   assert.equal(row("4").pointsNote, "Siteimprove scores colour contrast its own way.");
-  assert.equal(row("5").pointsMedian, null, "snapshots without points stay unknown");
-  assert.deepEqual(P.sortRows(rows, "points").map(r => r.id), ["1", "2", "4", "5"], "most points first, unknown last");
+  assert.equal(row("5").pointsPerSite, null, "snapshots without points stay unknown");
+  assert.deepEqual(P.sortRows(rows, "points").map(r => r.id), ["1", "2", "4", "5"],
+    "1.8 points over three sites before 1.58 on one; unknown last");
   assert.equal(P.hasPoints(rows), true);
   assert.equal(P.hasPoints(P.aggregate(rules, sites, guide)), false, "older rules.json has no points");
-  assert.match(P.brief(row("1"), guide, 3, "All sites"), /Points you can gain toward the site target score: 0\.71 per site \(median\), 0\.60 on average, across 3 sites\./);
+  const brief = P.brief(row("1"), guide, 3, "All sites");
+  assert.match(brief, /Points you can gain toward the site target score: 0\.60 per site, across 3 sites\./);
+  assert.doesNotMatch(brief, /median|average/i, "the figure isn't labelled");
   assert.doesNotMatch(P.brief(row("4"), guide, 3, "All sites"), /Points you can gain/);
 });
 
@@ -151,17 +155,22 @@ test("only site-target problems (A, AA, ARIA) have points, even when the data ca
   ];
   const rows = P.aggregate(scored, sites, guide);
   const row = id => rows.find(r => r.id === id);
-  assert.equal(row("1").pointsMedian, 0.89);
-  assert.equal(row("2").pointsMedian, 0.53);
-  assert.equal(row("53").pointsMedian, null, "best practices don't close the gap to the target score");
+  assert.equal(row("1").pointsPerSite, 0.89);
+  assert.equal(row("2").pointsPerSite, 0.53);
+  assert.equal(row("53").pointsPerSite, null, "best practices don't close the gap to the target score");
+  assert.equal(row("53").pointsTotal, null);
   assert.deepEqual(row("53").sites.map(s => s.points), [null, null]);
   assert.match(row("53").pointsNote, /^Not part of the site target .* the gap between them stays the same\.$/);
   assert.deepEqual(P.sortRows(rows, "points").map(r => r.id), ["1", "2", "53"]);
 });
 
-test("the median of an even number of sites is the middle two averaged", () => {
-  const rows = P.aggregate([{ rule_id: 1, title: "Link text", level: "A", sites: [[10, 4, 3, 1.5], [11, 3, 2, 0.5], [12, 2, 1, 0.3], [99, 1, 1, 9]] },
-    { rule_id: 2, title: "Landmarks", level: "ARIA", sites: [[10, 4, 3, 0.4], [11, 3, 2, 0.6]] }], sites, guide);
-  assert.equal(rows.find(r => r.id === "1").pointsMedian, 0.5, "0.3, 0.5, 1.5 in view: the middle one");
-  assert.equal(rows.find(r => r.id === "2").pointsMedian, 0.5, "0.4 and 0.6: their average");
+test("the points order follows the sites in view, as with a platform or tag filter", () => {
+  const scored = [
+    { rule_id: 1, title: "Link text", level: "A", sites: [[10, 4, 3, 0.5], [11, 3, 2, 0.5], [12, 2, 1, 0.5]] },
+    { rule_id: 2, title: "Landmarks", level: "ARIA", sites: [[12, 4, 3, 1.2]] },
+  ];
+  const inView = ids => new Map([...sites].filter(([id]) => ids.includes(id)));
+  const order = ids => P.sortRows(P.aggregate(scored, inView(ids), guide), "points").map(r => `${r.id}: ${r.pointsPerSite}`);
+  assert.deepEqual(order(["10", "11", "12"]), ["1: 0.5", "2: 1.2"], "1.5 points over three sites before 1.2 on one");
+  assert.deepEqual(order(["11", "12"]), ["2: 1.2", "1: 0.5"], "with two sites in view, 1.2 on one beats 1.0 over two");
 });

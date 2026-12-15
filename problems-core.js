@@ -74,7 +74,7 @@
       const scope = scopeOf(rule.level);
       // Only site-target checks (Level A, AA and ARIA) have points toward the target score.
       const targetRule = TARGET_LEVELS.includes(rule.level);
-      let sites = [], occurrences, pages = null, every = null, pointsMedian = null, pointsMean = null, pointsSites = 0;
+      let sites = [], occurrences, pages = null, every = null, pointsPerSite = null, pointsTotal = null, pointsSites = 0;
       if (hasSiteData) {
         for (const [id, occ, pg, pts] of rule.sites) {
           const site = siteIndex.get(String(id));
@@ -87,14 +87,14 @@
         occurrences = sites.reduce((n, s) => n + s.occurrences, 0);
         pages = sites.reduce((n, s) => n + s.pages, 0);
         every = sites.filter(s => s.everywhere).length;
-        // Points per site, not added up: the median (a typical site's gain) and the
-        // average, over the sites in view that have them; null when none do.
-        const scored = sites.map(s => s.points).filter(p => p !== null).sort((a, b) => a - b);
+        // Points over the sites in view that have them: added up for the "Most points"
+        // order, so a problem on many sites comes before one worth as much on a few,
+        // and shown as what one of those sites gains on average. Null when none have any.
+        const scored = sites.map(s => s.points).filter(p => p !== null);
         pointsSites = scored.length;
         if (scored.length) {
-          const mid = scored.length >> 1;
-          pointsMedian = round2(scored.length % 2 ? scored[mid] : (scored[mid - 1] + scored[mid]) / 2);
-          pointsMean = round2(scored.reduce((n, p) => n + p, 0) / scored.length);
+          pointsTotal = scored.reduce((n, p) => n + p, 0);
+          pointsPerSite = round2(pointsTotal / scored.length);
         }
       } else {
         occurrences = rule.total_occurrences || 0;
@@ -103,7 +103,7 @@
         id: String(rule.rule_id), rule, guidance: g, audience: g.audience || FALLBACK_AUDIENCE,
         name: g.plain || rule.title || "Unnamed check", level: rule.level || "",
         hasSiteData, sites, sitesAffected: hasSiteData ? sites.length : (rule.sites_affected || 0),
-        occurrences, pages, every, pointsMedian, pointsMean, pointsSites, pointsNote: rule.points_note || (targetRule ? null : NOT_IN_TARGET),
+        occurrences, pages, every, pointsPerSite, pointsTotal, pointsSites, pointsNote: rule.points_note || (targetRule ? null : NOT_IN_TARGET),
       });
     }
     return rows.filter(r => r.sitesAffected > 0 || r.occurrences > 0);
@@ -115,9 +115,10 @@
     return chosen.size ? rows.filter(r => chosen.has(r.level)) : rows;
   }
 
-  // by: "sites" (default), "occurrences" or "points" (median points you can gain per site; rows without points last).
+  // by: "sites" (default), "occurrences" or "points" (points you can gain added up
+  // over the sites in view; rows without points last).
   function sortRows(rows, by) {
-    const pts = r => r.pointsMedian === null || r.pointsMedian === undefined ? -1 : r.pointsMedian;
+    const pts = r => r.pointsTotal === null || r.pointsTotal === undefined ? -1 : r.pointsTotal;
     return rows.slice().sort((a, b) => by === "occurrences"
       ? b.occurrences - a.occurrences || b.sitesAffected - a.sitesAffected
       : by === "points"
@@ -126,7 +127,7 @@
   }
 
   // True once the data carries points you can gain for any problem.
-  const hasPoints = rows => (rows || []).some(r => r.pointsMedian !== null && r.pointsMedian !== undefined);
+  const hasPoints = rows => (rows || []).some(r => r.pointsPerSite !== null && r.pointsPerSite !== undefined);
 
   // One card per audience: topics, unique sites (when per-site data exists)
   // and share of all occurrences in view.
@@ -162,8 +163,8 @@
         ? `Found on ${row.sitesAffected} of ${totalSites} sites, ${row.occurrences.toLocaleString("en-US")} times${row.every ? `; on almost every page of ${row.every} sites` : ""}.`
         : `Found on ${row.sitesAffected} sites, ${row.occurrences.toLocaleString("en-US")} times (all sites; per-site detail not yet available).`,
     ];
-    if (row.pointsMedian !== null && row.pointsMedian !== undefined) {
-      lines.push(`Points you can gain toward the site target score: ${row.pointsMedian.toFixed(2)} per site (median), ${row.pointsMean.toFixed(2)} on average, across ${row.pointsSites} site${row.pointsSites === 1 ? "" : "s"}.`);
+    if (row.pointsPerSite !== null && row.pointsPerSite !== undefined) {
+      lines.push(`Points you can gain toward the site target score: ${row.pointsPerSite.toFixed(2)} per site, across ${row.pointsSites} site${row.pointsSites === 1 ? "" : "s"}.`);
     }
     if (share && share.occurrences.pct !== null) {
       const of = share.scope === "target" ? "target issues (Level A, AA and ARIA)" : "all issues";
