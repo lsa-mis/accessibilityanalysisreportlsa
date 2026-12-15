@@ -68,9 +68,18 @@ POINTS_PER_BEST_PRACTICE_CHECK = 10 / 19
 # Checks given no points, with the reason the dashboard shows.
 NO_POINTS_RULES = {
     66: "Siteimprove scores colour contrast its own way, so points aren't calculated for it.",
-    69: "Siteimprove scores colour contrast its own way, so points aren't calculated for it.",
+    69: ("Siteimprove scores colour contrast its own way, so a site's points for it are what's left of "
+         "its target score gap after its other Level A, AA and ARIA problems. Blank where that doesn't add up."),
     113: "A WCAG 2.2 check: Siteimprove's WCAG 2.1 scoring doesn't count it.",
 }
+# AA colour contrast (rule 69) is in the site target, but no formula on the
+# API's counts gives its points. Its points are instead what's left of the
+# target gap (target score - score) after the site's other target checks,
+# taken only when that's one check's worth. Across all sites, sites without
+# contrast failures had a leftover of about 0 in 89% of cases, and sites with
+# them had 0 to 1.58 in 91%.
+CONTRAST_AA_RULE = 69
+LEFTOVER_TOLERANCE = 0.05
 # Only the site target's checks get points: Level A, AA and ARIA. The site's
 # target score is its score plus the points of those checks (it tallied for
 # American Culture and Psychology), so these points are what fixing an issue
@@ -632,29 +641,60 @@ def normalize_level(value: Any) -> str | None:
     return None
 
 
-def points_you_can_gain(rule_id: Any, conformance: Any, failed: Any, passed: Any) -> float | None:
-    """Siteimprove's "points you can gain" for one check on one site (see
-    POINTS_PER_WCAG_CHECK). passed is the check's passed occurrences, 0 when it
-    never passed, or None when the site's passed counts are unavailable."""
+def _raw_points(rule_id: Any, conformance: Any, failed: Any, passed: Any) -> float | None:
+    """points_you_can_gain before rounding to the hundredth."""
     if rule_id in NO_POINTS_RULES or passed is None:
         return None
     level, failed, passed = normalize_level(conformance), coerce_int(failed), coerce_int(passed)
     if level is None or failed is None or failed <= 0 or passed is None or passed < 0:
         return None
     weight = POINTS_PER_WCAG_CHECK if level in ("A", "AA", "AAA") else POINTS_PER_BEST_PRACTICE_CHECK
-    return round(weight * math.log1p(failed) / math.log1p(failed + passed), 2)
+    return weight * math.log1p(failed) / math.log1p(failed + passed)
 
 
-def add_points(issues: list[dict[str, Any]] | None, passed: dict[int, int] | None) -> None:
+def points_you_can_gain(rule_id: Any, conformance: Any, failed: Any, passed: Any) -> float | None:
+    """Siteimprove's "points you can gain" for one check on one site (see
+    POINTS_PER_WCAG_CHECK). passed is the check's passed occurrences, 0 when it
+    never passed, or None when the site's passed counts are unavailable."""
+    raw = _raw_points(rule_id, conformance, failed, passed)
+    return None if raw is None else round(raw, 2)
+
+
+def contrast_points_from_target(target: dict[str, Any] | None, other_points: float) -> float | None:
+    """AA colour contrast's points on one site: what's left of its target gap
+    (target score - score) after its other A, AA and ARIA checks' points, when
+    that is one check's worth (0 to POINTS_PER_WCAG_CHECK, give or take
+    LEFTOVER_TOLERANCE for rounding). None when the site has no target score
+    or the leftover isn't one check's worth."""
+    score = coerce_float((target or {}).get("accessibility_dci_score"))
+    target_score = coerce_float((target or {}).get("accessibility_dci_target_score"))
+    if score is None or not target_score:
+        return None
+    leftover = target_score - score - other_points
+    if -LEFTOVER_TOLERANCE <= leftover <= POINTS_PER_WCAG_CHECK + LEFTOVER_TOLERANCE:
+        return round(min(max(leftover, 0.0), POINTS_PER_WCAG_CHECK), 2)
+    return None
+
+
+def add_points(issues: list[dict[str, Any]] | None, passed: dict[int, int] | None,
+               target: dict[str, Any] | None = None) -> None:
     """Record points_you_can_gain on each confirmed issue: its points toward the
-    site target score for Level A, AA and ARIA checks, None for every other
-    check and whenever the counts are unknown."""
+    site target score for Level A, AA and ARIA checks (AA colour contrast from
+    the target gap), None for every other check and whenever the counts are
+    unknown."""
+    other = 0.0
     for issue in issues or []:
         rule_id = issue.get("rule_id")
         in_target = normalize_level(issue.get("conformance")) in TARGET_LEVELS
-        issue["points_you_can_gain"] = points_you_can_gain(
-            rule_id, issue.get("conformance"), issue.get("occurrences"),
-            None if passed is None else passed.get(rule_id, 0)) if in_target else None
+        raw = _raw_points(rule_id, issue.get("conformance"), issue.get("occurrences"),
+                          None if passed is None else passed.get(rule_id, 0)) if in_target else None
+        issue["points_you_can_gain"] = None if raw is None else round(raw, 2)
+        other += raw or 0.0
+    contrast = [issue for issue in issues or [] if issue.get("rule_id") == CONTRAST_AA_RULE]
+    if contrast and passed is not None:
+        points = contrast_points_from_target(target, other)
+        for issue in contrast:
+            issue["points_you_can_gain"] = points
 
 
 def aggregate_site_issues(issues: list[dict[str, Any]]) -> dict[str, Any]:
@@ -917,7 +957,7 @@ def main() -> None:
         target = fetch_site_target(session, site_id)
         issues = fetch_site_issues(session, site_id)
         # Passed counts only matter for sites with issues to put points on.
-        add_points(issues, fetch_site_passed(session, site_id) if issues else {})
+        add_points(issues, fetch_site_passed(session, site_id) if issues else {}, target)
         detail = fetch_site_detail(session, site_id)
         pdf_rows = fetch_site_pdfs(session, site_id)
         pdfs = summarize_pdfs(pdf_rows or [])

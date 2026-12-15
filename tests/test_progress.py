@@ -361,6 +361,39 @@ class FetchTests(unittest.TestCase):
                     matched += 1
         self.assertEqual(matched, 69, "every non-contrast row matches Siteimprove to the hundredth")
 
+    def test_contrast_points_come_from_the_target_gap(self):
+        # AA contrast (rule 69) gets what's left of target score - score after the site's
+        # other A, AA and ARIA points. Scores are the API's for the three exported sites.
+        path = Path(__file__).resolve().parent / "fixtures" / "siteimprove-points.csv"
+        with path.open(encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        scores = {"American Culture": (78.97, 85.96, 0.0), "Psychology": (74.76, 82.76, 0.01), "College Site of LSA": (65.51, 74.76, None)}
+        for site, (score, target, expected) in scores.items():
+            mine = [r for r in rows if r["site"] == site]
+            issues = [{"rule_id": int(r["rule_id"]), "conformance": r["conformance"], "occurrences": int(r["failed"])} for r in mine]
+            fetch.add_points(issues, {int(r["rule_id"]): int(r["passed"]) for r in mine},
+                             {"accessibility_dci_score": score, "accessibility_dci_target_score": target})
+            with self.subTest(site=site):
+                # Siteimprove shows 0.00 for all three; the API rounds both scores, so ±0.01.
+                # LSA's leftover (-1.56) isn't one check's worth, so it stays unknown.
+                self.assertEqual(next(i for i in issues if i["rule_id"] == 69)["points_you_can_gain"], expected)
+
+        def contrast(score, target, passed={2: 10424, 69: 363828}):
+            issues = [{"rule_id": 2, "conformance": "a", "occurrences": 1212},
+                      {"rule_id": 69, "conformance": "aa", "occurrences": 164}]
+            fetch.add_points(issues, passed, None if target is None else
+                             {"accessibility_dci_score": score, "accessibility_dci_target_score": target})
+            return issues[1]["points_you_can_gain"]
+        # Image missing alt text is worth 1.198 here, so the leftover is target - score - 1.198.
+        self.assertEqual(contrast(80, 81.72), 0.52)
+        self.assertEqual(contrast(80, 81.16), 0.0, "a little below 0 is rounding")
+        self.assertEqual(contrast(80, 82.80), 1.58, "capped at one check's worth")
+        self.assertIsNone(contrast(80, 81.00), "too far below 0")
+        self.assertIsNone(contrast(80, 83.00), "more than one check's worth")
+        self.assertIsNone(contrast(80, 0), "no site target yet")
+        self.assertIsNone(contrast(80, None))
+        self.assertIsNone(contrast(80, 81.72, passed=None), "no passed counts, no points")
+
     def test_points_edge_cases(self):
         # Colour contrast and the WCAG 2.2-only check get no points, with a reason.
         self.assertIsNone(fetch.points_you_can_gain(69, "aa", 164, 363828))

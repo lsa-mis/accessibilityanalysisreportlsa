@@ -573,7 +573,7 @@ function renderProblems(rows, filtered, allRows = rows) {
   const shown = state.problemShowAll ? ordered : ordered.slice(0, 8);
   const pointsBox = !pointsOn ? "" : `<div class="stat-box"><span class="label">Points you can gain</span><span class="value tnum">${fmtPointsTotal(selected.points)}</span>
       <span class="muted">${selected.points === null ? escapeHtml(selected.pointsNote || "Not calculated for these sites yet.")
-        : `toward the site target score, added up across ${fmtNumber(selected.pointsSites)} site${selected.pointsSites === 1 ? "" : "s"} (${fmtPoints(selected.points / selected.pointsSites)} each on average)`}</span></div>`;
+        : `toward the site target score, added up across ${fmtNumber(selected.pointsSites)} site${selected.pointsSites === 1 ? "" : "s"} (${fmtPoints(selected.points / selected.pointsSites)} each on average).${selected.pointsNote ? " " + escapeHtml(selected.pointsNote) : ""}`}</span></div>`;
   const byPlatform = ProblemsCore.groupCounts(sites, s => s.platform, 6);
   const byArea = ProblemsCore.groupCounts(sites, s => (s.tags || []).map(prettyTag).filter(t => !/^(wp|wp-.*|aem|lsa|custom sites|google-sites|omeka|cpanel|openshift|rails)$/i.test(t)), 6);
   const bars = (items, color) => items.length ? items.map(i => {
