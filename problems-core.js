@@ -87,7 +87,7 @@
         occurrences = sites.reduce((n, s) => n + s.occurrences, 0);
         pages = sites.reduce((n, s) => n + s.pages, 0);
         every = sites.filter(s => s.everywhere).length;
-        // Points over the sites in view that have them: added up for the "Most points"
+        // Points over the sites in view that have them: added up for the "Most impact"
         // order, so a problem on many sites comes before one worth as much on a few,
         // and shown as what one of those sites gains on average. Null when none have any.
         const scored = sites.map(s => s.points).filter(p => p !== null);

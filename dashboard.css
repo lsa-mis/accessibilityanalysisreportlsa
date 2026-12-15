@@ -12,7 +12,20 @@
 .filters { display: flex; flex-direction: column; gap: 14px; }
 .filters-top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; }
 .filters h2:focus { outline: none; }
-.more-filters { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; }
+.more-filters { display: flex; flex-direction: column; gap: 12px; }
+/* More filters sits at the bottom as an accordion: a chevron that turns, and a summary of what's set inside. */
+.more-filters-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.more-filters-bar .muted { font-size: 14px; }
+.more-toggle { display: inline-flex; align-items: center; gap: 8px; }
+.more-toggle .chev::after { margin-left: 0; transform: rotate(45deg) translateY(-2px); transition: transform .15s ease; }
+.more-toggle[aria-expanded="true"] .chev::after { transform: rotate(-135deg) translateY(-2px); }
+@media (prefers-reduced-motion: reduce) { .more-toggle .chev::after { transition: none; } }
+/* "Most impact" stands out in the maize of the points chips. */
+#problem-sort button[data-sort="points"] { background: #FFF1B8; box-shadow: inset 0 0 0 1px #E8C547; color: var(--ink); }
+#problem-sort button[data-sort="points"]:hover { background: #FFE88A; }
+#problem-sort button[data-sort="points"][aria-pressed="true"] {
+  background: #FFE07A; color: var(--navy); font-weight: 700; box-shadow: inset 0 0 0 1px #D4AE1F, inset 0 -3px 0 var(--navy);
+}
 /* Issue type: a tinted band right under Platform, with checkbox tiles in the
    "Issues by type" colours and the site target's types grouped together. */
 .level-filter-row { background: #F5F7FA; border: 1px solid var(--line); border-radius: 12px; padding: 18px 14px 12px; }

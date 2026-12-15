@@ -4,12 +4,16 @@
 const POLL_INTERVAL_MS = 10000;
 let pollHandle = null;
 
+// The page opens on the site target's issue types and on sites whose last check worked.
+const DEFAULT_LEVELS = ["A", "AA", "ARIA"];
+const DEFAULT_SCAN = ["ok"];
+
 const state = {
   sites: [],
   search: "",
-  levelFilters: new Set(),    // empty = no level filter
+  levelFilters: new Set(DEFAULT_LEVELS), // issue types counted and listed; empty = every type
   statusFilters: new Set(),   // kept for compatibility; no longer shown
-  scanFilters: new Set(),     // empty = any last-check result
+  scanFilters: new Set(DEFAULT_SCAN),    // empty = any last-check result
   tagFilters: new Set(),
   platformFilters: new Set(),
   targetGroup: null,          // "at" | "near" | "below" | null
@@ -19,12 +23,17 @@ const state = {
   allColumns: false,
   showAllRows: false,
   problemAudience: null,
-  problemSort: "sites",
+  problemSort: "points",      // "Most impact"; falls back to "sites" without points data
   problemSelected: null,
   problemShowAll: false,
   missingFilter: "all",
   moreFilters: false,
 };
+
+const sameSet = (set, values) => set.size === values.length && values.every(v => set.has(v));
+const isDefaultLevels = () => sameSet(state.levelFilters, DEFAULT_LEVELS);
+const isDefaultScan = () => sameSet(state.scanFilters, DEFAULT_SCAN);
+function resetSet(set, values) { set.clear(); for (const v of values) set.add(v); }
 
 const fmtNumber = (v) => v === null || v === undefined ? "—" : Number(v).toLocaleString("en-US");
 const fmtPct = (v) => v === null || v === undefined || Number.isNaN(Number(v)) ? "—" : Number(v).toFixed(1) + "%";
@@ -156,14 +165,9 @@ const GROUPS = {
 };
 
 // `skip` leaves one filter group out, so that group's chips can count what
-// each choice would show given every other active filter.
+// each choice would show given every other active filter. Issue type isn't
+// here: it decides which issues are counted and listed, never which sites.
 function matchesBaseFilters(s, ignoreTarget, skip) {
-  const levels = state.levelFilters;
-  if (skip !== "level" && levels.size > 0) {
-    const hit = (levels.has("A") && s.lvl_a > 0) || (levels.has("AA") && s.lvl_aa > 0) ||
-      (levels.has("ARIA") && s.lvl_aria > 0) || (levels.has("BP") && s.lvl_bp > 0);
-    if (!hit) return false;
-  }
   if (state.statusFilters.size > 0 && !state.statusFilters.has(s.status)) return false;
   if (skip !== "scan" && state.scanFilters.size > 0 && !state.scanFilters.has(s.scan)) return false;
   if (skip !== "platform" && state.platformFilters.size > 0 && !state.platformFilters.has(s.platform)) return false;
@@ -340,6 +344,12 @@ function renderFilterPills() {
   chipGroup("filter-tags", allTags.map(t => ({ value: t, label: prettyTag(t), n: tCounts.get(t) || 0 })), state.tagFilters, tBase);
 
   levelFilter(facet("level"));
+  $("level-filter-row").hidden = state.tab === "overview"; // the Overview has no Issue type filter
+
+  // What's set inside More filters, so it's clear while that section is closed.
+  const tags = [...state.tagFilters].map(prettyTag);
+  $("more-filters-summary").textContent = `Last check: ${state.scanFilters.size
+    ? [...state.scanFilters].map(v => SCAN_WORDS[v] || v).join(", ") : "any result"}${tags.length ? `; labels: ${tags.join(", ")}` : ""}`;
 }
 
 function wireFilterGroup(id, set) {
@@ -362,9 +372,13 @@ function activeFilters() {
   const out = [];
   if (state.targetGroup) out.push({ label: `Score: ${GROUPS[state.targetGroup].label}`, clear: () => { state.targetGroup = null; } });
   for (const p of state.platformFilters) out.push({ label: `Platform: ${p}`, clear: () => state.platformFilters.delete(p) });
-  for (const v of state.scanFilters) out.push({ label: `Last check: ${SCAN_WORDS[v] || v}`, clear: () => state.scanFilters.delete(v) });
+  // Issue type and Last check start on a default: a chip shows only a change from
+  // it, and removing the chip puts the default back. The Overview has no Issue type.
+  if (state.tab !== "overview" && !isDefaultLevels()) out.push({ reset: true,
+    label: `Issue type: ${state.levelFilters.size ? levelPhrase(shownLevels()) : "every type"}`, clear: () => resetSet(state.levelFilters, DEFAULT_LEVELS) });
+  if (!isDefaultScan()) out.push({ reset: true,
+    label: `Last check: ${state.scanFilters.size ? [...state.scanFilters].map(v => SCAN_WORDS[v] || v).join(", ") : "any result"}`, clear: () => resetSet(state.scanFilters, DEFAULT_SCAN) });
   for (const t of state.tagFilters) out.push({ label: `Label: ${prettyTag(t)}`, clear: () => state.tagFilters.delete(t) });
-  for (const l of state.levelFilters) out.push({ label: `Issue type: ${LEVEL_NAMES[l]}`, clear: () => state.levelFilters.delete(l) });
   if (state.search.trim()) out.push({ label: `Search: “${state.search.trim()}”`, clear: () => { state.search = ""; } });
   return out;
 }
@@ -372,7 +386,9 @@ function activeFilters() {
 function clearAllFilters() {
   state.targetGroup = null;
   state.search = "";
-  for (const set of [state.platformFilters, state.scanFilters, state.tagFilters, state.levelFilters, state.statusFilters]) set.clear();
+  for (const set of [state.platformFilters, state.tagFilters, state.statusFilters]) set.clear();
+  resetSet(state.levelFilters, DEFAULT_LEVELS);
+  resetSet(state.scanFilters, DEFAULT_SCAN);
   state.showAllRows = false;
   renderFilterPills();
   renderAll();
@@ -383,15 +399,19 @@ function renderActiveFilters(count) {
   const box = $("active-filters");
   box.hidden = list.length === 0;
   $("active-filter-chips").innerHTML = list.map((f, i) =>
-    `<button type="button" class="active-chip" data-index="${i}" aria-label="Remove filter ${escapeHtml(f.label)}">${escapeHtml(f.label)}
+    `<button type="button" class="active-chip" data-index="${i}" aria-label="${f.reset ? "Reset" : "Remove filter"} ${escapeHtml(f.label)}">${escapeHtml(f.label)}
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>`).join("");
   box._filters = list;
   $("filter-status").textContent = `${count.toLocaleString("en-US")} sites shown${list.length ? ", filtered by " + list.map(f => f.label).join(", ") : ""}.`;
 }
 
-function filterDescription() {
-  const list = activeFilters();
-  return list.length ? list.map(f => f.label).join("; ") : "All sites";
+// What the view covers, for captions, briefs and exports, defaults included.
+// `issues: false` leaves out Issue type where no issues are listed.
+function filterDescription({ issues = true } = {}) {
+  const list = activeFilters().map(f => f.label);
+  if (issues && state.tab !== "overview" && isDefaultLevels()) list.push("Issue type: the site target (Level A, AA and ARIA)");
+  if (isDefaultScan()) list.push("Last check: Worked");
+  return list.length ? list.join("; ") : "All sites";
 }
 
 // ---------------------------------------------------------------- tabs
@@ -400,7 +420,10 @@ function setTab(tab, focus) {
   if (!TABS.includes(tab)) tab = "overview";
   const changed = state.tab !== tab;
   state.tab = tab;
-  if (changed && state.sites.length) renderFilterPills();
+  if (changed && state.sites.length) {
+    renderFilterPills();
+    renderActiveFilters(applyFilters().length); // the Overview drops the Issue type chip
+  }
   for (const t of TABS) {
     $(`panel-${t}`).hidden = t !== tab;
     const b = document.querySelector(`.tab[data-tab="${t}"]`);
@@ -443,7 +466,9 @@ function renderSummary(filtered) {
   const med = median(scored.map(s => s.target_percentage));
   const pagesTotal = filtered.reduce((n, s) => n + (s.pages || 0), 0);
   const pagesIssues = filtered.reduce((n, s) => n + (s.pages_with_issues || 0), 0);
-  const occ = issueSites.length ? issueSites.reduce((n, s) => n + (headlineIssues(s) || 0), 0) : null;
+  // The Overview has no Issue type filter: its headline always counts the site target's issues.
+  const targetIssues = s => (s.lvl_a || 0) + (s.lvl_aa || 0) + (s.lvl_aria || 0);
+  const occ = issueSites.length ? issueSites.reduce((n, s) => n + targetIssues(s), 0) : null;
   const pdf = pdfSites.length ? pdfSites.reduce((n, s) => n + (s.pdfs_with_issues || 0), 0) : null;
   const cards = [
     ["Sites", fmtNumber(filtered.length), `${fmtNumber(scored.length)} have a score. ${fmtNumber(failed)} checks failed.`],
@@ -483,14 +508,11 @@ function renderFar(filtered) {
 }
 
 function renderLevels(filtered) {
+  // On the Overview, which has no Issue type filter, so every type is shown.
   const sites = filtered.filter(s => s.issues_available !== false);
-  const levels = shownLevels();
   const rows = [["A", "lvl_a", "#00274C"], ["AA", "lvl_aa", "#00508F"], ["ARIA", "lvl_aria", "#4F7FB0"], ["BP", "lvl_bp", "#6B7684"]]
-    .filter(([k]) => levels.includes(k))
     .map(([k, f, c]) => ({ k, c, n: sites.reduce((n, s) => n + (s[f] || 0), 0) }));
-  $("levels-sub").textContent = state.levelFilters.size
-    ? `Share of the ${levelPhrase(levels)} problems found, the issue types you filtered by.`
-    : "Share of all problems found. Best practices are optional.";
+  $("levels-sub").textContent = "Share of all problems found. Best practices are optional.";
   // Bars show each type's share of all issues, so the bar length matches the percentage in the label.
   const total = rows.reduce((n, r) => n + r.n, 0) || 1;
   $("levels-list").innerHTML = sites.length ? rows.map(r =>
@@ -515,7 +537,7 @@ function renderTopProblems(rows) {
   const top = ProblemsCore.sortRows(rows, "sites").slice(0, 5);
   if (!top.length) { box.innerHTML = `<li class="empty">No problems match these filters.</li>`; return; }
   box.innerHTML = top.map(r =>
-    `<li><button type="button" class="problem-row chev" data-problem="${escapeHtml(r.id)}">
+    `<li><button type="button" class="problem-row chev" data-problem="${escapeHtml(r.id)}" data-level="${escapeHtml(r.level)}">
       <span class="pill pill-flat level-pill">${escapeHtml(r.level)}</span>
       <span class="problem-name">${escapeHtml(r.name)}</span>
       <span class="tnum problem-nums"><strong>${fmtNumber(r.sitesAffected)} sites</strong><br><span class="muted">${fmtNumber(r.occurrences)} times</span></span>
@@ -548,7 +570,7 @@ function renderProblems(rows, filtered, allRows = rows) {
       <span class="hint">${state.problemAudience === a.key ? "Showing only these. Select again to show all." : "Show only these topics"}</span></button>`).join("");
   $("aud-reset").hidden = !state.problemAudience;
 
-  // "Most points" appears once the data has points you can gain.
+  // "Most impact" appears once the data has points you can gain.
   const pointsOn = ProblemsCore.hasPoints(allRows);
   const sortBy = state.problemSort === "points" && !pointsOn ? "sites" : state.problemSort;
   for (const b of document.querySelectorAll("#problem-sort button")) {
@@ -729,7 +751,7 @@ function renderMissing(filtered) {
       <td>${escapeHtml(SCAN_WORDS[s.scan] || "Unknown")}${s.last_crawl ? `<span class="site-url">${escapeHtml(longDate(s.last_crawl))}</span>` : ""}</td>
       <td class="num tnum">${s.pages ? fmtNumber(s.pages) : "—"}</td></tr>`).join("")
     : `<tr><td colspan="5" class="empty">No sites with missing data match these filters.</td></tr>`;
-  $("missing-caption").textContent = `Sites with missing data${state.missingFilter === "all" ? "" : ": " + MISSING[state.missingFilter]}, ${filterDescription()}`;
+  $("missing-caption").textContent = `Sites with missing data${state.missingFilter === "all" ? "" : ": " + MISSING[state.missingFilter]}, ${filterDescription({ issues: false })}`;
   $("tab-count-missing").textContent = `(${rows.length.toLocaleString("en-US")})`;
   return rows;
 }
@@ -825,7 +847,7 @@ function renderTable(filtered) {
       `<td class="num tnum">${s.pdfs_available === false ? "—" : `${fmtNumber(s.pdfs_with_issues)} / ${fmtNumber(s.pdf_count)}`}</td>`,
       `<td class="num tnum">${fmtNumber(s.misspellings)}</td>`);
     return `<tr>${cells.join("")}</tr>`;
-  }).join("") : `<tr><td colspan="${cols.length}" class="empty">No sites match these filters. <button type="button" class="link-btn" data-clear-filters>Clear all filters</button></td></tr>`;
+  }).join("") : `<tr><td colspan="${cols.length}" class="empty">No sites match these filters. <button type="button" class="link-btn" data-clear-filters>Reset filters</button></td></tr>`;
   $("row-count").textContent = `${rows.length.toLocaleString("en-US")} of ${filtered.length.toLocaleString("en-US")} sites shown`;
   $("show-all-rows").hidden = state.showAllRows || sorted.length <= 100;
   $("show-all-rows").textContent = `Show all ${sorted.length.toLocaleString("en-US")} sites`;
@@ -891,8 +913,8 @@ function openSite(id) {
         head.appendChild(a);
       }
       // Opens Siteimprove with the same issue types as the Issue type filter
-      // (none chosen: the site target, Level A, AA and ARIA).
-      const levels = shownLevels(), filteredLevels = state.levelFilters.size > 0;
+      // (none chosen: the site target, Level A, AA and ARIA, which is also the default).
+      const levels = shownLevels(), filteredLevels = state.levelFilters.size > 0 && !isDefaultLevels();
       head.insertAdjacentHTML("beforeend", siteimproveLink(SiteimproveLinks.siteIssues(s, state.levelFilters),
         filteredLevels ? `Open this site’s ${levelPhrase(levels)} issues in Siteimprove` : "Open this site’s issues in Siteimprove", "", "si-link--head"));
       const g = GROUPS[targetGroupOf(s)];
@@ -947,7 +969,8 @@ function renderAll() {
   // Problems of the chosen issue types only; the share totals still use every type.
   const allRows = problemRows(filtered);
   const rows = allRows && ProblemsCore.ofLevels(allRows, state.levelFilters);
-  renderTopProblems(rows);
+  // The Overview has no Issue type filter: its list is always the site target's problems.
+  renderTopProblems(allRows && ProblemsCore.ofLevels(allRows, DEFAULT_LEVELS));
   renderProblems(rows, filtered, allRows);
   renderReady(filtered);
   renderMissing(filtered);
@@ -998,7 +1021,8 @@ function wire() {
     state.moreFilters = !state.moreFilters;
     $("more-filters").hidden = !state.moreFilters;
     $("more-filters-toggle").setAttribute("aria-expanded", String(state.moreFilters));
-    $("more-filters-toggle").textContent = state.moreFilters ? "Fewer filters" : "More filters";
+    $("more-filters-label").textContent = state.moreFilters ? "Fewer filters" : "More filters";
+    $("more-filters-summary").hidden = state.moreFilters;
   });
   $("active-filter-chips").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-index]");
@@ -1027,6 +1051,9 @@ function wire() {
     if (problem) {
       state.problemSelected = problem.dataset.problem;
       state.problemShowAll = false;
+      // A problem opened from the Overview must be in the list it opens: show its issue type.
+      const level = problem.dataset.level;
+      if (level && state.levelFilters.size && !state.levelFilters.has(level)) state.levelFilters.add(level);
       if (state.tab !== "problems") setTab("problems");
       renderAll();
       const t = $("problem-title");
@@ -1100,7 +1127,7 @@ function wire() {
       { label: "Show sites where the last check failed", run: () => { state.scanFilters.clear(); state.scanFilters.add("failed"); renderFilterPills(); renderAll(); setTab("sites", true); } },
       { label: "Download the site list (CSV spreadsheet)", run: exportCSV },
       { label: "See progress over time", run: () => { location.href = "progress.html"; } },
-      { label: "Clear all filters", run: clearAllFilters },
+      { label: "Reset filters", run: clearAllFilters },
     ],
   });
   setTab(location.hash.slice(1));
