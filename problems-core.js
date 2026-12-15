@@ -1,9 +1,11 @@
 // Pure helpers for the "Common problems" tab. Works in the browser
 // (window.ProblemsCore) and in Node tests (module.exports).
 //
-// rules.json global rows may carry `sites: [[siteId, occurrences, pages], ...]`
+// rules.json global rows may carry `sites: [[siteId, occurrences, pages, points], ...]`
 // (added to the nightly fetch). Older snapshots only have totals, in which
-// case per-site lists are unavailable and totals cover every site.
+// case per-site lists are unavailable and totals cover every site. points is
+// Siteimprove's "points you can gain" for that check on that site: null when
+// unknown, and missing from snapshots taken before it was collected.
 (function (root) {
   "use strict";
 
@@ -20,6 +22,8 @@
   const TARGET_LEVELS = ["A", "AA", "ARIA"];
   const inScope = (level, scope) => scope === "all" ? level !== "AAA" : TARGET_LEVELS.includes(level);
   const scopeOf = level => TARGET_LEVELS.includes(level) ? "target" : "all";
+
+  const isPoints = v => typeof v === "number" && Number.isFinite(v);
 
   function pct(part, total) {
     if (part === null || part === undefined || !total) return null;
@@ -66,19 +70,23 @@
       const g = guidanceFor(rule, guide);
       const hasSiteData = Array.isArray(rule.sites);
       const scope = scopeOf(rule.level);
-      let sites = [], occurrences, pages = null, every = null;
+      let sites = [], occurrences, pages = null, every = null, points = null, pointsSites = 0;
       if (hasSiteData) {
-        for (const [id, occ, pg] of rule.sites) {
+        for (const [id, occ, pg, pts] of rule.sites) {
           const site = siteIndex.get(String(id));
           if (!site) continue;
           const total = typeof site.pages === "number" ? site.pages : null;
           sites.push({ site, occurrences: occ || 0, pages: pg || 0, everywhere: !!(total && pg >= total * 0.8),
-            siteShare: pct(occ || 0, siteOccurrences(site, scope)) });
+            siteShare: pct(occ || 0, siteOccurrences(site, scope)), points: isPoints(pts) ? pts : null });
         }
         sites.sort((a, b) => b.occurrences - a.occurrences);
         occurrences = sites.reduce((n, s) => n + s.occurrences, 0);
         pages = sites.reduce((n, s) => n + s.pages, 0);
         every = sites.filter(s => s.everywhere).length;
+        // Points added up over the sites in view that have them; null when none do.
+        const scored = sites.filter(s => s.points !== null);
+        pointsSites = scored.length;
+        if (scored.length) points = Math.round(scored.reduce((n, s) => n + s.points, 0) * 100) / 100;
       } else {
         occurrences = rule.total_occurrences || 0;
       }
@@ -86,17 +94,30 @@
         id: String(rule.rule_id), rule, guidance: g, audience: g.audience || FALLBACK_AUDIENCE,
         name: g.plain || rule.title || "Unnamed check", level: rule.level || "",
         hasSiteData, sites, sitesAffected: hasSiteData ? sites.length : (rule.sites_affected || 0),
-        occurrences, pages, every,
+        occurrences, pages, every, points, pointsSites, pointsNote: rule.points_note || null,
       });
     }
     return rows.filter(r => r.sitesAffected > 0 || r.occurrences > 0);
   }
 
+  // Only the rows of the chosen issue types (A, AA, ARIA, BP); none chosen keeps every row.
+  function ofLevels(rows, levels) {
+    const chosen = new Set(levels || []);
+    return chosen.size ? rows.filter(r => chosen.has(r.level)) : rows;
+  }
+
+  // by: "sites" (default), "occurrences" or "points" (points you can gain; rows without points last).
   function sortRows(rows, by) {
+    const pts = r => r.points === null || r.points === undefined ? -1 : r.points;
     return rows.slice().sort((a, b) => by === "occurrences"
       ? b.occurrences - a.occurrences || b.sitesAffected - a.sitesAffected
-      : b.sitesAffected - a.sitesAffected || b.occurrences - a.occurrences);
+      : by === "points"
+        ? pts(b) - pts(a) || b.sitesAffected - a.sitesAffected || b.occurrences - a.occurrences
+        : b.sitesAffected - a.sitesAffected || b.occurrences - a.occurrences);
   }
+
+  // True once the data carries points you can gain for any problem.
+  const hasPoints = rows => (rows || []).some(r => r.points !== null && r.points !== undefined);
 
   // One card per audience: topics, unique sites (when per-site data exists)
   // and share of all occurrences in view.
@@ -132,6 +153,9 @@
         ? `Found on ${row.sitesAffected} of ${totalSites} sites, ${row.occurrences.toLocaleString("en-US")} times${row.every ? `; on almost every page of ${row.every} sites` : ""}.`
         : `Found on ${row.sitesAffected} sites, ${row.occurrences.toLocaleString("en-US")} times (all sites; per-site detail not yet available).`,
     ];
+    if (row.points !== null && row.points !== undefined) {
+      lines.push(`Points you can gain: ${row.points.toLocaleString("en-US", { maximumFractionDigits: 2 })} on Siteimprove's accessibility score, added up across ${row.pointsSites} site${row.pointsSites === 1 ? "" : "s"}.`);
+    }
     if (share && share.occurrences.pct !== null) {
       const of = share.scope === "target" ? "target issues (Level A, AA and ARIA)" : "all issues";
       lines.push(`Share: ${share.occurrences.pct}% of ${of}` +
@@ -148,7 +172,7 @@
     return lines.join("\n");
   }
 
-  const api = { aggregate, sortRows, audiences, groupCounts, brief, guidanceFor, audienceName, shares, siteOccurrences, TARGET_LEVELS, FALLBACK_AUDIENCE };
+  const api = { aggregate, ofLevels, sortRows, hasPoints, audiences, groupCounts, brief, guidanceFor, audienceName, shares, siteOccurrences, TARGET_LEVELS, FALLBACK_AUDIENCE };
   root.ProblemsCore = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

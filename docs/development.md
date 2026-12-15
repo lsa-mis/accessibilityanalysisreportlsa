@@ -14,6 +14,7 @@ site-shell.css        Shared look for both pages: colour tokens (WCAG AAA checke
 site-search.js        Ctrl+K / Cmd+K site search used on both pages
 site-panel.js         Accessible side panel (site details, share/export)
 problems-core.js      Common problems maths: per-site rule counts, audiences, training brief
+siteimprove-links.js  Links into the Siteimprove app: a site's issue list and one issue on one site
 rule-guidance.js      DRAFT who-fixes-it / how-to-fix guidance per Siteimprove rule, for team review
 progress.html         Progress over time page: Overview, Departments, Sites and Issues tabs, calendar date picker
 progress-core.js      Shared comparison, eligibility, and metric definitions
@@ -26,7 +27,8 @@ data/
   sites.json          Per-site snapshot written by the fetch (consumed by both pages + Asana sync):
                       scores, target % (estimated when Siteimprove has none), pages scanned, scan status
   rules.json          Cross-site rule rollups (global + per-tag). Global rows also list
-                      "sites": [[site_id, occurrences, pages], ...] for the Common problems tab
+                      "sites": [[site_id, occurrences, pages, points], ...] for the Common problems tab
+                      (points = Siteimprove's "points you can gain", null when unknown)
   site-tags.csv       Admin site labels exported from the Siteimprove UI
   site-departments.csv Maintained primary-department assignments
   departments.json    Validated mapping generated from the department CSV

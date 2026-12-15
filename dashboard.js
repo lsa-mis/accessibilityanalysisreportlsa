@@ -28,6 +28,9 @@ const state = {
 
 const fmtNumber = (v) => v === null || v === undefined ? "—" : Number(v).toLocaleString("en-US");
 const fmtPct = (v) => v === null || v === undefined || Number.isNaN(Number(v)) ? "—" : Number(v).toFixed(1) + "%";
+// Points you can gain: two decimals for one site, as Siteimprove shows them; one for totals.
+const fmtPoints = (v) => v === null || v === undefined ? "—" : Number(v).toFixed(2);
+const fmtPointsTotal = (v) => v === null || v === undefined ? "—" : Number(v).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const fmtScore = (v) => {
   if (v === null || v === undefined) return "—";
   const n = Number(v);
@@ -209,6 +212,24 @@ const isReady = (s) => readySites([s]).length === 1;
 
 const SCAN_WORDS = { ok: "Worked", failed: "Failed", stale: "Not checked recently", running: "In progress", "no-status": "Unknown", "": "Unknown" };
 const LEVEL_NAMES = { A: "Level A (basic)", AA: "Level AA (required)", ARIA: "ARIA (screen reader code)", BP: "Best practices (optional)" };
+const LEVEL_ORDER = ["A", "AA", "ARIA", "BP"];
+const SHORT_LEVEL_NAMES = { A: "Level A", AA: "Level AA", ARIA: "ARIA", BP: "best practice" };
+
+// The issue types shown: the Issue type filter's choices, else all four.
+const shownLevels = () => state.levelFilters.size ? LEVEL_ORDER.filter(l => state.levelFilters.has(l)) : LEVEL_ORDER;
+// "Level A", "Level A and ARIA", "Level A, Level AA and best practice".
+function levelPhrase(levels) {
+  const words = levels.map(l => SHORT_LEVEL_NAMES[l]);
+  return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+}
+
+// A link into the Siteimprove app, opening in a new tab; empty when there is
+// no address. `hidden` is extra context read only by screen readers.
+function siteimproveLink(href, text, hidden, className) {
+  if (!href) return "";
+  return `<a class="si-link${className ? " " + className : ""}" href="${escapeHtml(href)}" target="_blank" rel="noopener">${escapeHtml(text)}` +
+    `<span class="sr-only">${escapeHtml(hidden || "")} (opens in a new tab)</span><span aria-hidden="true">↗</span></a>`;
+}
 
 // ---------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -439,8 +460,13 @@ function renderFar(filtered) {
 
 function renderLevels(filtered) {
   const sites = filtered.filter(s => s.issues_available !== false);
+  const levels = shownLevels();
   const rows = [["A", "lvl_a", "#00274C"], ["AA", "lvl_aa", "#00508F"], ["ARIA", "lvl_aria", "#4F7FB0"], ["BP", "lvl_bp", "#6B7684"]]
+    .filter(([k]) => levels.includes(k))
     .map(([k, f, c]) => ({ k, c, n: sites.reduce((n, s) => n + (s[f] || 0), 0) }));
+  $("levels-sub").textContent = state.levelFilters.size
+    ? `Share of the ${levelPhrase(levels)} problems found, the issue types you filtered by.`
+    : "Share of all problems found. Best practices are optional.";
   // Bars show each type's share of all issues, so the bar length matches the percentage in the label.
   const total = rows.reduce((n, r) => n + r.n, 0) || 1;
   $("levels-list").innerHTML = sites.length ? rows.map(r =>
@@ -463,6 +489,7 @@ function renderTopProblems(rows) {
   const box = $("top-problems");
   if (!rows) { box.innerHTML = `<li class="empty">Problem data is not available yet.</li>`; return; }
   const top = ProblemsCore.sortRows(rows, "sites").slice(0, 5);
+  if (!top.length) { box.innerHTML = `<li class="empty">No problems match these filters.</li>`; return; }
   box.innerHTML = top.map(r =>
     `<li><button type="button" class="problem-row chev" data-problem="${escapeHtml(r.id)}">
       <span class="pill pill-flat level-pill">${escapeHtml(r.level)}</span>
@@ -471,7 +498,9 @@ function renderTopProblems(rows) {
     </button></li>`).join("");
 }
 
-function renderProblems(rows, filtered) {
+// rows: the problems of the chosen issue types; allRows: every type, for the
+// "share of all issues" totals, which don't change with the Issue type filter.
+function renderProblems(rows, filtered, allRows = rows) {
   const filteredCount = filtered.length;
   const guide = window.RuleGuidance;
   const note = $("problem-note");
@@ -482,7 +511,7 @@ function renderProblems(rows, filtered) {
     note.hidden = true;
     return;
   }
-  const perSite = rows.length > 0 && rows.every(r => r.hasSiteData);
+  const perSite = allRows.length > 0 && allRows.every(r => r.hasSiteData);
   note.hidden = perSite;
   note.textContent = perSite ? "" : "Site lists start after the next nightly refresh. Until then, totals cover all sites.";
 
@@ -495,19 +524,26 @@ function renderProblems(rows, filtered) {
       <span class="hint">${state.problemAudience === a.key ? "Showing only these. Select again to show all." : "Show only these topics"}</span></button>`).join("");
   $("aud-reset").hidden = !state.problemAudience;
 
-  for (const b of document.querySelectorAll("#problem-sort button")) b.setAttribute("aria-pressed", String(b.dataset.sort === state.problemSort));
-  const list = ProblemsCore.sortRows(rows.filter(r => !state.problemAudience || r.audience === state.problemAudience), state.problemSort);
-  const max = Math.max(1, ...list.map(r => state.problemSort === "sites" ? r.sitesAffected : r.occurrences));
+  // "Most points" appears once the data has points you can gain.
+  const pointsOn = ProblemsCore.hasPoints(allRows);
+  const sortBy = state.problemSort === "points" && !pointsOn ? "sites" : state.problemSort;
+  for (const b of document.querySelectorAll("#problem-sort button")) {
+    b.hidden = b.dataset.sort === "points" && !pointsOn;
+    b.setAttribute("aria-pressed", String(b.dataset.sort === sortBy));
+  }
+  const list = ProblemsCore.sortRows(rows.filter(r => !state.problemAudience || r.audience === state.problemAudience), sortBy);
+  const barValue = r => sortBy === "sites" ? r.sitesAffected : sortBy === "points" ? (r.points || 0) : r.occurrences;
+  const max = Math.max(1e-9, ...list.map(barValue));
   const selected = list.find(r => r.id === state.problemSelected) || list[0];
   $("problem-list").innerHTML = list.length ? list.map(r => {
-    const v = state.problemSort === "sites" ? r.sitesAffected : r.occurrences;
+    const v = barValue(r);
     return `<li><button type="button" class="problem-btn" data-problem="${escapeHtml(r.id)}" aria-pressed="${selected && r.id === selected.id}">
       <span class="problem-btn__top"><strong>${escapeHtml(r.name)}</strong><span class="pill-row" style="flex:none"><span class="pill pill-flat">${escapeHtml(r.level)}</span><span class="chev" aria-hidden="true"></span></span></span>
       <span class="bar" aria-hidden="true"><span style="width:${(v / max * 100).toFixed(1)}%"></span></span>
       <span class="problem-btn__meta"><strong class="tnum">${fmtNumber(r.sitesAffected)} sites</strong>${perSite && filteredCount ? ` (${Math.round(r.sitesAffected / filteredCount * 100)}%)` : ""}
-        <span class="muted">· ${fmtNumber(r.occurrences)} times · ${escapeHtml(ProblemsCore.audienceName(r.audience, guide))}</span></span>
+        <span class="muted">· ${fmtNumber(r.occurrences)} times${r.points === null ? "" : ` · <span class="tnum">${fmtPointsTotal(r.points)}</span> points`} · ${escapeHtml(ProblemsCore.audienceName(r.audience, guide))}</span></span>
     </button></li>`;
-  }).join("") : `<li class="empty">No problems match.</li>`;
+  }).join("") : `<li class="empty">No problems match these filters.</li>`;
 
   const detail = $("problem-detail");
   detail.hidden = !selected;
@@ -515,7 +551,7 @@ function renderProblems(rows, filtered) {
   const g = selected.guidance;
   const theme = g.fixedIn === "Site theme";
   const sites = selected.sites;
-  const sh = ProblemsCore.shares(selected, rows, filtered);
+  const sh = ProblemsCore.shares(selected, allRows, filtered);
   const target = sh.scope === "target";
   const scopeLabel = target ? "target issues" : "issues";
   const shareText = p => p === null ? "" : `${Number.isInteger(p) ? p : p.toFixed(1)}%`;
@@ -531,7 +567,13 @@ function renderProblems(rows, filtered) {
       <td class="num tnum">${fmtNumber(part.issue)}</td>
       <td class="num tnum">${fmtNumber(part.total)}${totalNote ? ` <span class="muted">${totalNote}</span>` : ""}</td>
       <td>${part.pct === null ? `<span class="muted">Not available</span>` : `<span class="share-cell"><span class="bar" aria-hidden="true"><span style="width:${part.pct}%"></span></span><strong class="tnum">${part.pct === 0 && part.issue > 0 ? "<0.1%" : shareText(part.pct)}</strong></span>`}</td></tr>` : "";
-  const shown = state.problemShowAll ? sites : sites.slice(0, 8);
+  // Top sites follow the problem sort: most points first when sorting by points, else most cases.
+  const bySitePoints = sortBy === "points" && selected.points !== null;
+  const ordered = bySitePoints ? sites.slice().sort((a, b) => (b.points ?? -1) - (a.points ?? -1) || b.occurrences - a.occurrences) : sites;
+  const shown = state.problemShowAll ? ordered : ordered.slice(0, 8);
+  const pointsBox = !pointsOn ? "" : `<div class="stat-box"><span class="label">Points you can gain</span><span class="value tnum">${fmtPointsTotal(selected.points)}</span>
+      <span class="muted">${selected.points === null ? escapeHtml(selected.pointsNote || "Not calculated for these sites yet.")
+        : `on Siteimprove’s accessibility score, added up across ${fmtNumber(selected.pointsSites)} site${selected.pointsSites === 1 ? "" : "s"} (${fmtPoints(selected.points / selected.pointsSites)} each on average)`}</span></div>`;
   const byPlatform = ProblemsCore.groupCounts(sites, s => s.platform, 6);
   const byArea = ProblemsCore.groupCounts(sites, s => (s.tags || []).map(prettyTag).filter(t => !/^(wp|wp-.*|aem|lsa|custom sites|google-sites|omeka|cpanel|openshift|rails)$/i.test(t)), 6);
   const bars = (items, color) => items.length ? items.map(i => {
@@ -559,6 +601,7 @@ function renderProblems(rows, filtered) {
       ${fillBox("Times found", fmtNumber(selected.occurrences), sh.occurrences, sh.occurrences.pct === null ? "" : `of all ${scopeLabel} in view`)}
       ${perSite ? `${fillBox("Pages affected", fmtNumber(selected.pages), sh.pages, sh.pages && sh.pages.total ? `of ${fmtNumber(sh.pages.total)} pages checked` : "")}
       <div class="stat-box"><span class="label">On almost every page</span><span class="value tnum">${fmtNumber(selected.every)}</span><span class="muted">sites, usually a theme fix</span></div>` : ""}
+      ${pointsBox}
     </div>
     <div class="stack" style="gap:8px">
       <h3>How much of the problem this is</h3>
@@ -573,12 +616,12 @@ function renderProblems(rows, filtered) {
     </div>
     <div class="stack" style="gap:8px">
       <h3>Top sites with this problem</h3>
-      <p class="muted" style="margin:0;font-size:14px">Sites with the most cases first. Good places to start, or to invite to a training session. Select a site for its details.</p>
-      ${sites.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Sites with the most cases, scrolls sideways">
-        <table class="data-table"><caption class="sr-only">Sites with the most cases of ${escapeHtml(selected.name)}</caption>
-          <thead><tr><th scope="col">Site</th><th scope="col">Platform</th><th scope="col" class="num">Times found</th><th scope="col" class="num">Share of site’s ${scopeLabel}</th><th scope="col" class="num">Pages affected</th><th scope="col">On almost every page</th></tr></thead>
-          <tbody>${shown.map(x => `<tr><td><button type="button" class="name-btn" data-site="${escapeHtml(x.site.id)}">${escapeHtml(siteLabel(x.site))}</button>${readyTag(x.site)}</td>
-            <td>${escapeHtml(x.site.platform)}</td><td class="num tnum">${fmtNumber(x.occurrences)}</td>
+      <p class="muted" style="margin:0;font-size:14px">${bySitePoints ? "Sites that would gain the most points first." : "Sites with the most cases first."} Good places to start, or to invite to a training session. Select a site for its details, or open this problem on that site in Siteimprove.</p>
+      ${sites.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="${bySitePoints ? "Sites that would gain the most points" : "Sites with the most cases"}, scrolls sideways">
+        <table class="data-table"><caption class="sr-only">Sites with ${escapeHtml(selected.name)}, ${bySitePoints ? "most points you can gain first" : "most cases first"}</caption>
+          <thead><tr><th scope="col">Site</th><th scope="col">Platform</th><th scope="col" class="num">Times found</th>${pointsOn ? `<th scope="col" class="num">Points you can gain</th>` : ""}<th scope="col" class="num">Share of site’s ${scopeLabel}</th><th scope="col" class="num">Pages affected</th><th scope="col">On almost every page</th></tr></thead>
+          <tbody>${shown.map(x => `<tr><td><button type="button" class="name-btn" data-site="${escapeHtml(x.site.id)}">${escapeHtml(siteLabel(x.site))}</button>${readyTag(x.site)}${siteimproveLink(SiteimproveLinks.issue(x.site, selected.rule.rule_id), "Open in Siteimprove", `: ${selected.name} on ${siteLabel(x.site)}`, "si-link--row")}</td>
+            <td>${escapeHtml(x.site.platform)}</td><td class="num tnum">${fmtNumber(x.occurrences)}</td>${pointsOn ? `<td class="num tnum">${fmtPoints(x.points)}</td>` : ""}
             <td class="num tnum">${x.siteShare === null ? "—" : shareText(x.siteShare)}</td>
             <td class="num tnum">${fmtNumber(x.pages)} of ${fmtNumber(x.site.pages)}</td><td>${x.everywhere ? "Yes" : "No"}</td></tr>`).join("")}</tbody></table></div>
         ${!state.problemShowAll && sites.length > 8 ? `<button type="button" class="btn" id="problem-show-all" style="align-self:flex-start">Show all ${fmtNumber(sites.length)} sites</button>` : ""}`
@@ -606,8 +649,9 @@ function renderProblems(rows, filtered) {
     download(`lsa-problem-${selected.id}-${stamp()}-${sites.length}sites.csv`, [
       csvRow([`Problem: ${selected.name}`, `Siteimprove check: ${selected.rule.title || ""}`, `Filters: ${filterDescription()}`,
         `Share of all ${scopeLabel}: ${shareText(sh.occurrences.pct) || "n/a"}`, `Share of pages checked: ${sh.pages ? shareText(sh.pages.pct) || "n/a" : "n/a"}`]),
-      csvRow(["Site", "URL", "Platform", "Times found", `Share of site's ${scopeLabel} (%)`, "Pages affected", "Pages checked", "On almost every page", "Ready for manual testing"]),
-      ...sites.map(x => csvRow([x.site.site_name || "", x.site.url || "", x.site.platform, x.occurrences, x.siteShare ?? "", x.pages, x.site.pages ?? "", x.everywhere ? "Yes" : "No", isReady(x.site) ? "Yes" : "No"])),
+      csvRow(["Site", "URL", "Platform", "Times found", "Points you can gain", `Share of site's ${scopeLabel} (%)`, "Pages affected", "Pages checked", "On almost every page", "Ready for manual testing", "Siteimprove link"]),
+      ...ordered.map(x => csvRow([x.site.site_name || "", x.site.url || "", x.site.platform, x.occurrences, x.points ?? "", x.siteShare ?? "", x.pages, x.site.pages ?? "", x.everywhere ? "Yes" : "No", isReady(x.site) ? "Yes" : "No",
+        SiteimproveLinks.issue(x.site, selected.rule.rule_id) || ""])),
     ]);
   });
   const more = $("problem-show-all");
@@ -783,15 +827,22 @@ function siteProblems(site) {
     siteRuleIndex = new Map();
     for (const rule of rulesData.rules) {
       if (!Array.isArray(rule.sites) || rule.level === "AAA") continue;
-      for (const [id, occ] of rule.sites) {
+      for (const [id, occ, , pts] of rule.sites) {
         const key = String(id);
         if (!siteRuleIndex.has(key)) siteRuleIndex.set(key, []);
-        siteRuleIndex.get(key).push({ rule, occurrences: occ });
+        siteRuleIndex.get(key).push({ rule, occurrences: occ, points: typeof pts === "number" ? pts : null });
       }
     }
   }
   if (!rulesData.rules.some(r => Array.isArray(r.sites))) return null;
-  return (siteRuleIndex.get(String(site.id)) || []).sort((a, b) => b.occurrences - a.occurrences).slice(0, 5);
+  const levels = shownLevels();
+  const mine = (siteRuleIndex.get(String(site.id)) || []).filter(p => levels.includes(p.rule.level));
+  // Most points you can gain first, as Siteimprove orders its issues; by cases when the site has no points.
+  const byPoints = mine.some(p => p.points !== null);
+  const pts = p => p.points === null ? -1 : p.points;
+  const list = mine.sort((a, b) => (byPoints ? pts(b) - pts(a) : 0) || b.occurrences - a.occurrences).slice(0, 5);
+  list.byPoints = byPoints;
+  return list;
 }
 
 function openSite(id) {
@@ -807,6 +858,11 @@ function openSite(id) {
         a.textContent = s.url + " (opens in a new tab)";
         head.appendChild(a);
       }
+      // Opens Siteimprove with the same issue types as the Issue type filter
+      // (none chosen: the site target, Level A, AA and ARIA).
+      const levels = shownLevels(), filteredLevels = state.levelFilters.size > 0;
+      head.insertAdjacentHTML("beforeend", siteimproveLink(SiteimproveLinks.siteIssues(s, state.levelFilters),
+        filteredLevels ? `Open this site’s ${levelPhrase(levels)} issues in Siteimprove` : "Open this site’s issues in Siteimprove", "", "si-link--head"));
       const g = GROUPS[targetGroupOf(s)];
       const problems = siteProblems(s);
       body.innerHTML = `
@@ -816,6 +872,7 @@ function openSite(id) {
           <span class="pill pill-flat">${escapeHtml(s.platform)}</span>
           <span class="pill pill-flat">Last check: ${escapeHtml(SCAN_WORDS[s.scan] || "Unknown")}</span>
         </div>
+        ${filteredLevels ? `<p class="muted" style="margin:0;font-size:14px">Showing ${escapeHtml(levelPhrase(levels))} issues only, to match the Issue type filter.</p>` : ""}
         <div class="stat-grid stat-grid--2">
           <div class="stat-box"><span class="label">Score</span><span class="value tnum">${fmtPct(s.target_percentage)}</span>${s.target_estimated ? '<span class="muted">Estimated</span>' : ""}</div>
           <div class="stat-box"><span class="label">Overall score (includes optional checks)</span><span class="value tnum">${fmtScore(s.score)}</span></div>
@@ -825,10 +882,20 @@ function openSite(id) {
           <div class="stat-box"><span class="label">Spelling errors</span><span class="value tnum">${fmtNumber(s.misspellings)}</span></div>
         </div>
         <section><h3>Issues by type</h3><ul class="kv-list">
-          ${["A", "AA", "ARIA", "BP"].map(k => `<li><span>${LEVEL_NAMES[k]}</span><strong class="tnum">${fmtNumber(s["lvl_" + k.toLowerCase()])}</strong></li>`).join("")}
+          ${levels.map(k => `<li><span>${LEVEL_NAMES[k]}</span><strong class="tnum">${fmtNumber(s["lvl_" + k.toLowerCase()])}</strong></li>`).join("")}
         </ul></section>
-        ${problems && problems.length ? `<section><h3>Biggest problems on this site</h3><ul class="kv-list">
-          ${problems.map(p => { const gd = ProblemsCore.guidanceFor(p.rule, window.RuleGuidance); return `<li><span>${escapeHtml(gd.plain || p.rule.title)}</span><strong class="tnum">${fmtNumber(p.occurrences)}</strong></li>`; }).join("")}
+        ${problems && problems.length ? `<section><h3>Biggest problems on this site</h3>
+          <p class="muted" style="margin:0 0 8px;font-size:14px">${problems.byPoints
+            ? "Most points you can gain first, as in Siteimprove. Select a problem to see where it is in Siteimprove."
+            : "Select a problem to see where it is in Siteimprove."}</p><ul class="kv-list">
+          ${problems.map(p => {
+            const gd = ProblemsCore.guidanceFor(p.rule, window.RuleGuidance), name = gd.plain || p.rule.title;
+            const href = SiteimproveLinks.issue(s, p.rule.rule_id);
+            const count = problems.byPoints
+              ? `<span class="kv-num"><strong class="tnum">${p.points === null ? "—" : fmtPoints(p.points) + " points"}</strong><span class="muted tnum">${fmtNumber(p.occurrences)} times</span></span>`
+              : `<strong class="tnum">${fmtNumber(p.occurrences)}</strong>`;
+            return `<li>${href ? siteimproveLink(href, name, ", in Siteimprove") : `<span>${escapeHtml(name)}</span>`}${count}</li>`;
+          }).join("")}
         </ul></section>` : ""}
         <p class="muted" style="margin:0">Last checked ${escapeHtml(longDate(s.last_crawl))}. Labels: ${escapeHtml((s.tags || []).map(prettyTag).join(", ") || "none")}.</p>
         <div class="pill-row"><a class="btn" href="progress.html?search=${encodeURIComponent(s.site_name || s.url || "")}#sites">See progress over time</a></div>`;
@@ -845,9 +912,11 @@ function renderAll() {
   renderSummary(filtered);
   renderFar(filtered);
   renderLevels(filtered);
-  const rows = problemRows(filtered);
+  // Problems of the chosen issue types only; the share totals still use every type.
+  const allRows = problemRows(filtered);
+  const rows = allRows && ProblemsCore.ofLevels(allRows, state.levelFilters);
   renderTopProblems(rows);
-  renderProblems(rows, filtered);
+  renderProblems(rows, filtered, allRows);
   renderReady(filtered);
   renderMissing(filtered);
   renderTable(filtered);

@@ -107,3 +107,36 @@ test("training brief carries the share line", () => {
   const text = P.brief(link, guide, 3, "All sites", P.shares(link, rows, [...sites.values()]));
   assert.match(text, /Share: 64% of target issues \(Level A, AA and ARIA\) and 33\.9% of pages checked in these sites\./);
 });
+
+test("issue type filter keeps only the chosen levels, and shares still count every level", () => {
+  const rows = P.aggregate(rules, sites, guide);
+  assert.deepEqual(P.ofLevels(rows, new Set()).map(r => r.id), ["1", "2", "4"], "no filter keeps every row");
+  assert.deepEqual(P.ofLevels(rows, undefined).map(r => r.id), ["1", "2", "4"]);
+  assert.deepEqual(P.ofLevels(rows, new Set(["ARIA"])).map(r => r.id), ["2"]);
+  assert.deepEqual(P.ofLevels(rows, ["A", "AA"]).map(r => r.id), ["1", "4"]);
+  assert.deepEqual(P.ofLevels(rows, ["BP"]), [], "no best-practice rows here");
+  const link = rows.find(r => r.id === "1");
+  assert.equal(P.shares(link, rows, [...sites.values()]).occurrences.total, 86, "the share's total uses every target row, not the filtered list");
+});
+
+test("points you can gain add up over the sites in view and drive the points sort", () => {
+  const scored = [
+    { rule_id: 1, title: "Link text", level: "A", sites: [[10, 40, 30, 0.89], [11, 15, 9, 0.71], [99, 5, 1, 1.2]] },
+    { rule_id: 2, title: "Landmarks", level: "ARIA", sites: [[12, 30, 5, 0.53]] },
+    { rule_id: 4, title: "Contrast", level: "AA", points_note: "Siteimprove scores colour contrast its own way.", sites: [[10, 900, 9, null], [11, 800, 8, null]] },
+    { rule_id: 5, title: "Old snapshot", level: "A", sites: [[12, 2, 2]] },
+  ];
+  const rows = P.aggregate(scored, sites, guide);
+  const row = id => rows.find(r => r.id === id);
+  assert.equal(row("1").points, 1.6, "0.89 + 0.71; site 99 is not in view");
+  assert.equal(row("1").pointsSites, 2);
+  assert.deepEqual(row("1").sites.map(s => s.points), [0.89, 0.71]);
+  assert.equal(row("4").points, null, "no site has points: unknown, not zero");
+  assert.equal(row("4").pointsNote, "Siteimprove scores colour contrast its own way.");
+  assert.equal(row("5").points, null, "snapshots without points stay unknown");
+  assert.deepEqual(P.sortRows(rows, "points").map(r => r.id), ["1", "2", "4", "5"], "most points first, unknown last");
+  assert.equal(P.hasPoints(rows), true);
+  assert.equal(P.hasPoints(P.aggregate(rules, sites, guide)), false, "older rules.json has no points");
+  assert.match(P.brief(row("1"), guide, 3, "All sites"), /Points you can gain: 1\.6 on Siteimprove's accessibility score, added up across 2 sites\./);
+  assert.doesNotMatch(P.brief(row("4"), guide, 3, "All sites"), /Points you can gain/);
+});

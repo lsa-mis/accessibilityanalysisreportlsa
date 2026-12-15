@@ -129,6 +129,15 @@
 .kv-list { list-style: none; margin: 0; padding: 0; }
 .kv-list li { display: flex; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding: 8px 0; font-size: 15px; }
 
+/* Links into the Siteimprove app; they open in a new tab. */
+.si-link { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.si-link--head, .si-link--row { display: flex; width: fit-content; }
+.si-link--head { margin-top: 2px; }
+.si-link--row { min-height: 28px; font-size: 13px; }
+.kv-list .si-link { min-height: 0; font-size: inherit; font-weight: 500; }
+.kv-num { flex: none; display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
+.kv-num .muted { font-size: 13px; }
+
 /* Site table */
 .sites-table td:first-child { min-width: 240px; }
 .sites-table .pill { margin-left: 4px; }

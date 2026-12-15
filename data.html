@@ -136,7 +136,7 @@
         <section class="card stack" aria-labelledby="levels-heading">
           <div>
             <h2 id="levels-heading">Issues by type</h2>
-            <p class="card-sub">Share of all problems found. Best practices are optional.</p>
+            <p class="card-sub" id="levels-sub">Share of all problems found. Best practices are optional.</p>
           </div>
           <ul class="plain-list levels" id="levels-list"></ul>
         </section>
@@ -169,6 +169,7 @@
             <div class="seg" id="problem-sort" role="group" aria-label="Sort problems">
               <button type="button" data-sort="sites" aria-pressed="true">Most sites</button>
               <button type="button" data-sort="occurrences" aria-pressed="false">Most often</button>
+              <button type="button" data-sort="points" aria-pressed="false" hidden>Most points</button>
             </div>
           </div>
           <ul class="plain-list problem-list" id="problem-list"></ul>
@@ -266,6 +267,8 @@
         <li><strong>Issues (occurrences):</strong> each time a required check fails on a page.</li>
         <li><strong>Ready for manual testing:</strong> confirmed score of 93%+ (LSA AEM) or 98%+ (other platforms).</li>
         <li><strong>Level A, AA:</strong> WCAG levels Title II requires. <strong>ARIA:</strong> code that describes controls to screen readers. <strong>Best practices:</strong> optional.</li>
+        <li><strong>Points you can gain:</strong> how much a site’s Siteimprove accessibility score (the Overall score) would rise if one problem were fixed, worked out the way Siteimprove’s Issues table does. A problem’s total adds the points up across the sites shown. Colour contrast and WCAG 2.2-only checks have none.</li>
+        <li><strong>Open in Siteimprove:</strong> opens the same site or problem in Siteimprove, in a new tab. You need a Siteimprove login with access to that site.</li>
         <li>Missing data shows as “—”, never zero. Test and development sites are hidden.</li>
       </ul>
     </details>
@@ -279,6 +282,7 @@
   <script src="progress-client.js"></script>
   <script src="progress-widget.js"></script>
   <script src="problems-core.js"></script>
+  <script src="siteimprove-links.js"></script>
   <script src="rule-guidance.js" onerror="window.RuleGuidance = window.RuleGuidance || { audiences: {}, rules: {} };"></script>
   <script src="site-panel.js"></script>
   <script src="site-search.js"></script>
