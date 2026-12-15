@@ -8,8 +8,10 @@ two JSON snapshots consumed by index.html and data.html:
                     status, A/AA/AAA breakdowns
   data/rules.json — cross-site rollup of failing accessibility rules; each
                     global rule row also lists the sites that have it as
-                    "sites": [[site_id, occurrences, pages], ...], sorted by
-                    occurrences descending (by_tag rows stay count-only)
+                    "sites": [[site_id, occurrences, pages, points], ...],
+                    sorted by occurrences descending, where points is
+                    Siteimprove's "points you can gain" (null when unknown);
+                    by_tag rows stay count-only
 
 Auth: HTTP Basic. Username = SITEIMPROVE_EMAIL, password = SITEIMPROVE_API_KEY.
 """
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
 import sys
@@ -48,6 +51,23 @@ MAX_WORKERS = int(os.environ.get("SITEIMPROVE_MAX_WORKERS", "8"))
 UNAVAILABLE_STATUSES = (400, 403, 404)
 
 LEVEL_KEYS = ("A", "AA", "AAA", "ARIA", "BP")
+
+# Siteimprove's "points you can gain" for one check on one site, as its Issues
+# table shows it. The API doesn't return it, but it is worked out from counts
+# the API does return: each check is worth an equal share of the accessibility
+# score (90 points across the 57 WCAG 2.1 checks, 10 across the 19 best-practice
+# checks, ARIA and Siteimprove's own), times ln(1 + failed) / ln(1 + checked),
+# where checked = failed + passed. Checked against Siteimprove's exports for
+# Psychology and the College Site of LSA (December 2026): every value matched
+# to the hundredth except colour contrast, which Siteimprove scores another way.
+POINTS_PER_WCAG_CHECK = 90 / 57
+POINTS_PER_BEST_PRACTICE_CHECK = 10 / 19
+# Checks given no points, with the reason the dashboard shows.
+NO_POINTS_RULES = {
+    66: "Siteimprove scores colour contrast its own way, so points aren't calculated for it.",
+    69: "Siteimprove scores colour contrast its own way, so points aren't calculated for it.",
+    113: "A WCAG 2.2 check: Siteimprove's WCAG 2.1 scoring doesn't count it.",
+}
 
 # Lifecycle subdomain heuristics — first match wins.
 LIFECYCLE_PATTERNS = [
@@ -366,6 +386,23 @@ def fetch_site_issues(session: requests.Session, site_id: int) -> list[dict[str,
         return None
 
 
+def fetch_site_passed(session: requests.Session, site_id: int) -> dict[int, int] | None:
+    """Passed occurrences per check (rule_id -> count), used only for "points
+    you can gain". Best effort: any failure returns None, so that site's points
+    are left out (never guessed) and the collection carries on."""
+    try:
+        items = paginate(session, f"/sites/{site_id}/a11y/issue_kinds/passed/issues")
+    except (requests.RequestException, ValueError) as exc:
+        print(f"  passed checks unavailable ({type(exc).__name__}); no points for site {site_id}", file=sys.stderr)
+        return None
+    passed: dict[int, int] = {}
+    for item in items:
+        rule_id, occurrences = item.get("rule_id"), coerce_int(item.get("occurrences"))
+        if rule_id is not None and occurrences is not None and occurrences >= 0:
+            passed[rule_id] = passed.get(rule_id, 0) + occurrences
+    return passed
+
+
 def fetch_site_groups(session: requests.Session, site_id: int) -> list[str]:
     """Best-effort fetch of accessibility groups (server-side tags). Silent on errors."""
     try:
@@ -586,6 +623,28 @@ def normalize_level(value: Any) -> str | None:
     return None
 
 
+def points_you_can_gain(rule_id: Any, conformance: Any, failed: Any, passed: Any) -> float | None:
+    """Siteimprove's "points you can gain" for one check on one site (see
+    POINTS_PER_WCAG_CHECK). passed is the check's passed occurrences, 0 when it
+    never passed, or None when the site's passed counts are unavailable."""
+    if rule_id in NO_POINTS_RULES or passed is None:
+        return None
+    level, failed, passed = normalize_level(conformance), coerce_int(failed), coerce_int(passed)
+    if level is None or failed is None or failed <= 0 or passed is None or passed < 0:
+        return None
+    weight = POINTS_PER_WCAG_CHECK if level in ("A", "AA", "AAA") else POINTS_PER_BEST_PRACTICE_CHECK
+    return round(weight * math.log1p(failed) / math.log1p(failed + passed), 2)
+
+
+def add_points(issues: list[dict[str, Any]] | None, passed: dict[int, int] | None) -> None:
+    """Record points_you_can_gain on each confirmed issue (None when unknown)."""
+    for issue in issues or []:
+        rule_id = issue.get("rule_id")
+        issue["points_you_can_gain"] = points_you_can_gain(
+            rule_id, issue.get("conformance"), issue.get("occurrences"),
+            None if passed is None else passed.get(rule_id, 0))
+
+
 def aggregate_site_issues(issues: list[dict[str, Any]]) -> dict[str, Any]:
     by_level = {k: {"issues": 0, "occurrences": 0, "pages": 0} for k in LEVEL_KEYS}
     total_issues = 0
@@ -719,7 +778,7 @@ def _new_rule_bucket() -> dict[str, Any]:
         "sites_affected": set(),
         "total_occurrences": 0,
         "max_pages": 0,
-        # site_id -> [occurrences, pages]; private, removed in _finalize_rule_rows.
+        # site_id -> [occurrences, pages, points]; private, removed in _finalize_rule_rows.
         "_per_site": {},
     }
 
@@ -741,9 +800,12 @@ def _accumulate_rule(bucket: dict[str, Any], issue: dict[str, Any], site_id: Any
     if pages > bucket["max_pages"]:
         bucket["max_pages"] = pages
     if site_id is not None:
-        entry = bucket["_per_site"].setdefault(site_id, [0, 0])
+        entry = bucket["_per_site"].setdefault(site_id, [0, 0, None])
         entry[0] += occurrences
         entry[1] = max(entry[1], pages)
+        points = issue.get("points_you_can_gain")
+        if isinstance(points, (int, float)) and not isinstance(points, bool):
+            entry[2] = round((entry[2] or 0) + points, 2)
 
 
 def _finalize_rule_rows(
@@ -755,11 +817,13 @@ def _finalize_rule_rows(
         bucket["sites_affected"] = len(bucket["sites_affected"])
         if include_sites:
             bucket["sites"] = [
-                [site_id, occurrences, pages]
-                for site_id, (occurrences, pages) in sorted(
+                [site_id, occurrences, pages, points]
+                for site_id, (occurrences, pages, points) in sorted(
                     per_site.items(), key=lambda item: (-item[1][0], -item[1][1], str(item[0])),
                 )
             ]
+            # Why this check has no points, for the dashboard to show.
+            bucket["points_note"] = NO_POINTS_RULES.get(bucket["rule_id"])
         rows.append(bucket)
     rows.sort(key=lambda r: -r["total_occurrences"])
     return rows
@@ -775,7 +839,7 @@ def build_rule_rollup(
     Returns:
       {
         "rules":   [ ...global rule rollup, sorted by total_occurrences DESC;
-                     each row carries "sites": [[site_id, occurrences, pages], ...] ],
+                     each row carries "sites": [[site_id, occurrences, pages, points], ...] ],
         "by_tag":  { "<tag label>": [ ...count-only rollup (no "sites") for sites carrying that tag ] },
       }
 
@@ -839,6 +903,8 @@ def main() -> None:
         site_id = site["id"]
         target = fetch_site_target(session, site_id)
         issues = fetch_site_issues(session, site_id)
+        # Passed counts only matter for sites with issues to put points on.
+        add_points(issues, fetch_site_passed(session, site_id) if issues else {})
         detail = fetch_site_detail(session, site_id)
         pdf_rows = fetch_site_pdfs(session, site_id)
         pdfs = summarize_pdfs(pdf_rows or [])

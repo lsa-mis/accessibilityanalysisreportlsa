@@ -38,7 +38,21 @@ ENDPOINTS = [
     "/sites/{id}/content/crawl",
     "/sites/{id}/content/crawl/history",
     "/sites/{id}/dci/overview",
+    # Per-check counts: failed (confirmed), passed and potential. The passed
+    # counts are what Siteimprove's "points you can gain" is worked out from.
+    "/sites/{id}/a11y/issue_kinds/confirmed/issues?page_size=1000",
+    "/sites/{id}/a11y/issue_kinds/passed/issues?page_size=1000",
+    "/sites/{id}/a11y/issue_kinds/potential/issues?page_size=1000",
 ]
+
+
+def compact(value):
+    """Drop API hyperlinks and long help text, which only clutter the log."""
+    if isinstance(value, dict):
+        return {k: compact(v) for k, v in value.items() if k not in ("_links", "links", "description")}
+    if isinstance(value, list):
+        return [compact(v) for v in value]
+    return value
 
 
 def default_ids() -> list[tuple[int, str]]:
@@ -96,8 +110,7 @@ def main() -> None:
         for template in ENDPOINTS:
             path = template.format(id=site_id)
             try:
-                body = get(session, f"{API_ROOT}{path}")
-                body = {k: v for k, v in body.items() if k != "_links"} if isinstance(body, dict) else body
+                body = compact(get(session, f"{API_ROOT}{path}"))
                 print(f"--- {path}\n{json.dumps(body, indent=2, default=str)}")
             except requests.HTTPError as exc:
                 print(f"--- {path}\n  HTTP {exc.response.status_code}")

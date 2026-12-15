@@ -321,8 +321,9 @@ class FetchTests(unittest.TestCase):
         ]
         rollup = fetch.build_rule_rollup(per_site_issues, {2: ["tag:LSA"]})
         rules = {row["rule_id"]: row for row in rollup["rules"]}
-        self.assertEqual(rules[10]["sites"], [[2, 7, 1], [1, 3, 2]])
-        self.assertEqual(rules[20]["sites"], [[1, 5, 4]])
+        self.assertEqual(rules[10]["sites"], [[2, 7, 1, None], [1, 3, 2, None]], "no passed counts: points unknown")
+        self.assertEqual(rules[20]["sites"], [[1, 5, 4, None]])
+        self.assertIsNone(rules[10]["points_note"])
         for row in rollup["rules"]:
             self.assertEqual(sum(site[1] for site in row["sites"]), row["total_occurrences"])
             self.assertEqual(len(row["sites"]), row["sites_affected"])
@@ -337,6 +338,48 @@ class FetchTests(unittest.TestCase):
         tag_rules = {row["rule_id"]: row for row in rollup["by_tag"]["tag:LSA"]}
         self.assertEqual(tag_rules[10]["total_occurrences"], 7)
         self.assertEqual(tag_rules[10]["sites_affected"], 1)
+
+    def test_points_match_siteimprove_issues_table_exports(self):
+        # (rule, conformance, failed, passed, "Points you can gain") from Siteimprove's
+        # Issues table exports for Psychology and the College Site of LSA, December 2026,
+        # with each check's passed count from the API.
+        cases = [
+            (111, "aaa", 180574, 9542, 1.57), (84, "a", 16, 2, 1.52), (2, "a", 1212, 10424, 1.20),
+            (11, "a", 1325, 333083, 0.89), (57, "aria", 473354, 7531, 0.53), (60, "si", 1, 0, 0.53),
+            (53, "si", 934, 2910, 0.44), (72, "si", 4, 32415, 0.08), (73, "aaa", 16107, 13982, 1.48),
+            (77, "a", 203, 2530, 1.06), (1, "a", 1, 2016, 0.14), (59, "si", 1, 2016, 0.05),
+            (18, "aria", 18, 5964, 0.18), (61, "si", 3, 2013, 0.10),
+        ]
+        for rule_id, conformance, failed, passed, expected in cases:
+            self.assertEqual(fetch.points_you_can_gain(rule_id, conformance, failed, passed), expected, f"rule {rule_id}")
+        # Colour contrast and the WCAG 2.2-only check get no points, with a reason.
+        self.assertIsNone(fetch.points_you_can_gain(69, "aa", 164, 363828))
+        self.assertIsNone(fetch.points_you_can_gain(113, "aa", 29154, 160962))
+        self.assertTrue(fetch.NO_POINTS_RULES[69])
+        # Unknown passed counts or bad input give no points, never a guess.
+        self.assertIsNone(fetch.points_you_can_gain(2, "a", 1212, None))
+        self.assertIsNone(fetch.points_you_can_gain(2, "a", 0, 10))
+        self.assertIsNone(fetch.points_you_can_gain(2, None, 5, 10))
+
+    def test_points_reach_the_rule_rollup(self):
+        issues = [{"rule_id": 2, "conformance": "a", "occurrences": 1212, "pages": 688, "help": {"title": "Image"}},
+                  {"rule_id": 69, "conformance": "aa", "occurrences": 164, "pages": 146, "help": {"title": "Contrast"}}]
+        fetch.add_points(issues, {2: 10424, 69: 363828})
+        self.assertEqual([i["points_you_can_gain"] for i in issues], [1.2, None])
+        rules = {row["rule_id"]: row for row in fetch.build_rule_rollup([({"id": 7}, issues)])["rules"]}
+        self.assertEqual(rules[2]["sites"], [[7, 1212, 688, 1.2]])
+        self.assertEqual(rules[69]["sites"], [[7, 164, 146, None]])
+        self.assertIn("colour contrast", rules[69]["points_note"])
+        fetch.add_points(issues, None)
+        self.assertEqual([i["points_you_can_gain"] for i in issues], [None, None], "no passed counts, no points")
+
+    def test_passed_counts_are_best_effort(self):
+        with patch.object(fetch, "paginate", return_value=[{"rule_id": 2, "occurrences": 10}, {"rule_id": 2, "occurrences": 5},
+                                                           {"rule_id": 3, "occurrences": None}, {"occurrences": 4}]):
+            self.assertEqual(fetch.fetch_site_passed(None, 1), {2: 15})
+        for failure in (self.response_error(503), self.response_error(404), requests.exceptions.ReadTimeout(), ValueError("bad page")):
+            with patch.object(fetch, "paginate", side_effect=failure), redirect_stderr(io.StringIO()):
+                self.assertIsNone(fetch.fetch_site_passed(None, 1), "a points problem must never stop the collection")
 
 
 class PublicationTests(unittest.TestCase):
