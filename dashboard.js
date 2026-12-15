@@ -289,6 +289,33 @@ function chipGroup(id, options, selected, base) {
     shown.map(o => pillButton(o.value, o.label, selected.has(o.value), " " + count(o.n))).join("");
 }
 
+// Issue type has its own look, so it reads apart from the platform chips: a
+// checkbox (pick several), a code badge in its "Issues by type" colour, and the
+// site target's types (A, AA, ARIA) grouped apart from optional best practices.
+const LEVEL_FILTER = {
+  A: { name: "Basic", spoken: "Level " }, AA: { name: "Required", spoken: "Level " },
+  ARIA: { name: "Screen reader code", spoken: "" }, BP: { name: "Best practices", spoken: "" },
+};
+function levelFilter(base) {
+  const field = { A: "lvl_a", AA: "lvl_aa", ARIA: "lvl_aria", BP: "lvl_bp" };
+  const chosen = state.levelFilters;
+  const sites = n => `${n.toLocaleString("en-US")} site${n === 1 ? "" : "s"}`;
+  // The tile's parts are flex items, which drop the spaces between them, so each
+  // tile names itself in full, in the order it's shown ("Level A Basic, 1,354 sites").
+  const tile = (value, kind, label, html) => `<button type="button" class="level-opt level-opt--${kind}" data-value="${value}"`
+    + ` aria-pressed="${value ? chosen.has(value) : chosen.size === 0}" aria-label="${label}">${html}</button>`;
+  const option = l => {
+    const n = base.filter(x => x[field[l]] > 0).length, f = LEVEL_FILTER[l];
+    return tile(l, l.toLowerCase(), `${f.spoken}${l} ${f.name}, ${sites(n)}`, `<span class="level-check" aria-hidden="true"></span>`
+      + `<span class="level-code">${l}</span><span class="level-name">${f.name}</span><span class="level-n tnum">${n.toLocaleString("en-US")}</span>`);
+  };
+  const group = (label, levels) => `<div class="level-group" role="group" aria-label="${label}">`
+    + `<span class="level-group__caption" aria-hidden="true">${label}</span>${levels.map(option).join("")}</div>`;
+  $("filter-level").innerHTML = tile("", "all", `All types, ${sites(base.length)}`,
+    `<span class="level-name">All types</span><span class="level-n tnum">${base.length.toLocaleString("en-US")}</span>`)
+    + group("Site target", ["A", "AA", "ARIA"]) + group("Optional", ["BP"]);
+}
+
 function renderFilterPills() {
   const scope = filterScope();
   const facet = (skip) => scope.filter(s => matchesBaseFilters(s, false, skip));
@@ -312,9 +339,7 @@ function renderFilterPills() {
     .sort((a, b) => (tCounts.get(b) || 0) - (tCounts.get(a) || 0) || a.localeCompare(b));
   chipGroup("filter-tags", allTags.map(t => ({ value: t, label: prettyTag(t), n: tCounts.get(t) || 0 })), state.tagFilters, tBase);
 
-  const lBase = facet("level");
-  const field = { A: "lvl_a", AA: "lvl_aa", ARIA: "lvl_aria", BP: "lvl_bp" };
-  chipGroup("filter-level", ["A", "AA", "ARIA", "BP"].map(l => ({ value: l, label: LEVEL_NAMES[l], n: lBase.filter(x => x[field[l]] > 0).length })), state.levelFilters, lBase);
+  levelFilter(facet("level"));
 }
 
 function wireFilterGroup(id, set) {
