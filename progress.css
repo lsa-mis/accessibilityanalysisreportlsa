@@ -3,9 +3,31 @@
 .summary-card { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
 .summary-text { flex: 1 1 520px; max-width: 75ch; display: flex; flex-direction: column; gap: 8px; }
 #headline { margin: 0; font-size: 19px; line-height: 1.55; font-weight: 500; }
-.inventory-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin: 0; }
-.inventory-counts dt { font-size: 14px; color: var(--muted); }
-.inventory-counts dd { margin: 4px 0 0; font-size: 24px; font-weight: 700; color: var(--navy); }
+/* One slim strip above every tab: site counts across the dates and one coverage line. */
+.context-strip { display: flex; flex-direction: column; gap: 6px; padding: 12px 20px; }
+.context-strip__row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.context-strip__label { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.inventory-line { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.inventory-line strong { font-size: 20px; color: var(--navy); }
+.inventory-arrow { color: var(--muted); }
+.inventory-change { font-size: 14px; font-weight: 600; color: var(--ink-2); background: var(--flat-bg); border-radius: 999px; padding: 2px 10px; }
+.inventory-link {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 8px 14px; border-radius: 999px;
+  border: 1px solid var(--line-strong); background: var(--card); color: var(--link); font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.inventory-link:hover { border-color: var(--navy); background: #F2F5F8; }
+.inventory-link:disabled { color: var(--muted); border-style: dashed; cursor: not-allowed; background: none; }
+.inventory-link:disabled::after { display: none; }
+.context-strip__note { margin: 0; font-size: 14px; color: var(--muted); }
+.context-strip__note .link-btn { min-height: 0; padding: 0 2px; font-size: 14px; }
+/* Key number cards: a short note and, on the ready card, the crossings as two small links. */
+.kpi-note { font-size: 13px; }
+#metrics .kpi > .pill { align-self: flex-start; }
+.kpi-cross { display: flex; flex-wrap: wrap; gap: 8px; }
+.kpi-cross__btn { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 4px 12px; border-radius: 999px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.kpi-cross__btn:hover { text-decoration: underline; }
+.kpi-cross__btn--up { border: 1px solid var(--good); background: #F3F8FD; color: var(--good); }
+.kpi-cross__btn--down { border: 1px dashed var(--bad); background: #FFF7F0; color: var(--bad); }
 
 .date-btn {
   display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 8px; font-weight: 700;
@@ -66,12 +88,6 @@ button.cal-day:hover { background: var(--good-bg); }
 .sw-gap { background: repeating-linear-gradient(135deg, #B8C0CA 0, #B8C0CA 3px, #F8F9FA 3px, #F8F9FA 6px); border: 1px solid var(--line-strong); }
 .trend-table { max-height: 360px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
 
-.cross-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.cross-btn { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; padding: 16px; border-radius: 10px; cursor: pointer; text-align: left; font-size: 14px; font-weight: 700; }
-.cross-btn strong { font-size: 30px; line-height: 1.2; }
-.cross-btn .link-text { text-decoration: underline; font-weight: 500; }
-.cross-btn--up { border: 2px solid var(--good); background: #F3F8FD; color: var(--good); }
-.cross-btn--down { border: 2px dashed var(--bad); background: #FFF7F0; color: var(--bad); }
 .coverage-bar { display: flex; height: 16px; border-radius: 8px; overflow: hidden; background: #ECEEF1; gap: 2px; }
 .cov-row { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: none; padding: 10px 8px; border-radius: 8px; cursor: pointer; text-align: left; font-size: 15px; color: var(--ink); min-height: 52px; }
 .cov-row:hover { background: #F2F5F8; }

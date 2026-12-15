@@ -87,7 +87,6 @@
         <span class="filter-label" id="platform-label">Platform</span>
         <div class="filter-row" id="filter-platform"></div>
       </div>
-      <p class="muted" style="margin:0;font-size:14px">Platform counts show the start → end date inventory.</p>
       <div class="filter-row no-print">
         <label class="filter-label" for="search">Find a site</label>
         <input id="search" class="text-input" type="search" placeholder="Name or web address" autocomplete="off">
@@ -103,20 +102,25 @@
     <section id="not-comparable" class="notice notice-block" aria-labelledby="not-comparable-title" hidden></section>
 
     <div id="report" tabindex="-1" hidden>
-      <section id="inventory-summary" class="card stack" aria-labelledby="inventory-heading">
-        <h2 id="inventory-heading">Site count across these dates</h2>
-        <dl class="inventory-counts">
-          <div><dt>Start: <span data-comparison-date="before">start date</span></dt><dd class="tnum" id="inventory-before"></dd></div>
-          <div><dt>End: <span data-comparison-date="after">end date</span></dt><dd class="tnum" id="inventory-after"></dd></div>
-          <div><dt>Net change</dt><dd id="inventory-change"></dd></div>
-        </dl>
-        <div class="pill-row no-print">
-          <button type="button" class="btn" id="inventory-only-end" data-site-filter="new" aria-controls="panel-sites"></button>
-          <button type="button" class="btn" id="inventory-only-start" data-site-filter="gone" aria-controls="panel-sites"></button>
+      <!-- One slim strip above every tab: the site count across the dates and one coverage note. -->
+      <section id="inventory-summary" class="card context-strip" aria-labelledby="inventory-heading">
+        <div class="context-strip__row">
+          <h2 id="inventory-heading" class="context-strip__label">Sites</h2>
+          <p class="inventory-line">
+            <span class="sr-only">On <span data-comparison-date="before">the start date</span>:</span>
+            <strong class="tnum" id="inventory-before"></strong>
+            <span class="inventory-arrow" aria-hidden="true">→</span>
+            <span class="sr-only">on <span data-comparison-date="after">the end date</span>:</span>
+            <strong class="tnum" id="inventory-after"></strong>
+            <span class="inventory-change" id="inventory-change"></span>
+          </p>
+          <div class="pill-row no-print">
+            <button type="button" class="inventory-link chev" id="inventory-only-end" data-site-filter="new" aria-controls="panel-sites"></button>
+            <button type="button" class="inventory-link chev" id="inventory-only-start" data-site-filter="gone" aria-controls="panel-sites"></button>
+          </div>
         </div>
-        <p id="inventory-note" class="muted" style="margin:0;font-size:14px"></p>
+        <p class="context-strip__note"><span id="comparison-coverage"></span> <button type="button" class="link-btn no-print" data-open-glossary>How these numbers work</button></p>
       </section>
-      <p id="comparison-coverage" class="notice"></p>
       <!-- OVERVIEW -->
       <div id="panel-overview" class="tab-panel" tabindex="-1" aria-label="Overview">
         <section class="card summary-card" aria-labelledby="summary-heading">
@@ -136,7 +140,7 @@
         <section class="card stack" aria-labelledby="trend-heading">
           <div>
             <h2 id="trend-heading">Trend: average score</h2>
-            <p class="card-sub">Average score for the active filters on each date, using that date’s reliable scores. Use Earlier start or the table to widen the range.</p>
+            <p class="card-sub">Average score on each snapshot date.</p>
           </div>
           <p id="trend-summary" class="trend-summary"></p>
           <div class="trend">
@@ -147,9 +151,9 @@
             </div>
           </div>
           <div class="trend-legend muted">
-            <span><span class="sw sw-from"></span>Start date (square)</span>
-            <span><span class="sw sw-to"></span>End date (large circle)</span>
-            <span><span class="sw sw-gap"></span>No snapshots (striped)</span>
+            <span><span class="sw sw-from"></span>Start date</span>
+            <span><span class="sw sw-to"></span>End date</span>
+            <span><span class="sw sw-gap"></span>No snapshots</span>
           </div>
           <div class="pill-row no-print">
             <button type="button" class="btn" id="step-earlier">← Earlier start</button>
@@ -165,27 +169,13 @@
           </div>
         </section>
 
-        <div class="grid-panels">
-          <section class="card stack" aria-labelledby="wp-heading">
-            <div>
-              <h2 id="wp-heading">Ready for manual testing</h2>
-              <p class="card-sub">Crossed their line (93% LSA AEM, 98% others) between the two dates.</p>
-            </div>
-            <div class="cross-grid">
-              <button type="button" class="cross-btn cross-btn--up" data-site-filter="up"><span>↑ Became ready</span><strong class="tnum" id="wp-up">—</strong><span class="link-text">View these sites</span></button>
-              <button type="button" class="cross-btn cross-btn--down" data-site-filter="down"><span>↓ No longer ready</span><strong class="tnum" id="wp-down">—</strong><span class="link-text">View these sites</span></button>
-            </div>
-            <p class="muted" id="wp-note" style="margin:0;font-size:14px"></p>
-          </section>
-          <section class="card stack" aria-labelledby="coverage-heading">
-            <div>
-              <h2 id="coverage-heading">What’s counted</h2>
-              <p class="card-sub">Each date uses its own reliable data. Matched sites are used only to identify individual changes and ready-line crossings.</p>
-            </div>
+        <details class="card" id="counted-details">
+          <summary class="details-summary">How sites are counted</summary>
+          <div class="stack" style="margin-top:12px">
             <div class="coverage-bar" id="coverage-bar" aria-hidden="true"></div>
             <ul class="plain-list" id="coverage"></ul>
-          </section>
-        </div>
+          </div>
+        </details>
 
         <details class="card" id="extra-measures">
           <summary class="details-summary">Other measures: Level AAA, best practices and PDFs</summary>
@@ -290,6 +280,8 @@
         <li><strong>Issues (occurrences):</strong> each time a required check fails on a page. A drop is a net change, not verified fixes.</li>
         <li><strong>Changes by issue:</strong> occurrences of each Siteimprove check, named as on the Common problems tab. Counts sites with reliable saved per-issue data on each date independently (November 5, 2026 onward). Changing the end date does not change the start date's total for the same filters. Different site coverage can change totals without fixes or regressions.</li>
         <li><strong>Points:</strong> percentage points (96.2% to 96.5% is +0.3).</li>
+        <li><strong>Site counts:</strong> sites on the start date → sites on the end date, for the active filters, including sites with running scans or unavailable scores. Sites only at one end may reflect filter or label changes, not necessarily new or retired sites.</li>
+        <li><strong>Ready crossings:</strong> sites that crossed the ready line between the two dates, among sites with a score on both.</li>
         <li><strong>Needs reliable data:</strong> estimated scores, failed checks or older imports. Never counted as zero.</li>
         <li><strong>Reliable data</strong> starts with snapshots from November 5, 2026, the first with scan quality details and per-issue counts. Earlier snapshots stay in the archive.</li>
       </ul>
