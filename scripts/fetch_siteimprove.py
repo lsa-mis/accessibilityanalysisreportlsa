@@ -83,9 +83,12 @@ LEFTOVER_TOLERANCE = 0.05
 # Only the site target's checks get points: Level A, AA and ARIA. The site's
 # target score is its score plus the points of those checks (it tallied for
 # American Culture and Psychology), so these points are what fixing an issue
-# adds toward the target. AAA and best-practice points don't move it.
+# adds toward the target. Fixing an AAA or best-practice check raises the score
+# and the target score by the same amount, so the gap stays the same and those
+# checks get none.
 TARGET_LEVELS = ("A", "AA", "ARIA")
-NOT_IN_TARGET_NOTE = "Not part of the site target (Level A, AA and ARIA), so fixing it doesn't move the target score."
+NOT_IN_TARGET_NOTE = ("Not part of the site target (Level A, AA and ARIA). Fixing it raises a site's score and "
+                      "its target score by the same amount, so the gap between them stays the same.")
 
 # Lifecycle subdomain heuristics — first match wins.
 LIFECYCLE_PATTERNS = [

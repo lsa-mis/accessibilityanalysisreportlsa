@@ -153,9 +153,9 @@ test("only site-target problems (A, AA, ARIA) have points, even when the data ca
   const row = id => rows.find(r => r.id === id);
   assert.equal(row("1").pointsMedian, 0.89);
   assert.equal(row("2").pointsMedian, 0.53);
-  assert.equal(row("53").pointsMedian, null, "best practices don't move the target score");
+  assert.equal(row("53").pointsMedian, null, "best practices don't close the gap to the target score");
   assert.deepEqual(row("53").sites.map(s => s.points), [null, null]);
-  assert.match(row("53").pointsNote, /Not part of the site target/);
+  assert.match(row("53").pointsNote, /^Not part of the site target .* the gap between them stays the same\.$/);
   assert.deepEqual(P.sortRows(rows, "points").map(r => r.id), ["1", "2", "53"]);
 });
 

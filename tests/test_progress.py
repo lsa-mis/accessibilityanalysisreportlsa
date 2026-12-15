@@ -408,6 +408,11 @@ class FetchTests(unittest.TestCase):
         self.assertIsNone(fetch.points_you_can_gain(2, "a", 0, 10))
         self.assertIsNone(fetch.points_you_can_gain(2, None, 5, 10))
 
+    def test_page_and_fetch_share_the_not_in_target_note(self):
+        # The page keeps its own copy for data written before the fetch added the note.
+        page = (Path(__file__).resolve().parents[1] / "problems-core.js").read_text(encoding="utf-8")
+        self.assertIn(f"const NOT_IN_TARGET = {json.dumps(fetch.NOT_IN_TARGET_NOTE)};", page)
+
     def test_points_reach_the_rule_rollup(self):
         issues = [{"rule_id": 2, "conformance": "a", "occurrences": 1212, "pages": 688, "help": {"title": "Image"}},
                   {"rule_id": 69, "conformance": "aa", "occurrences": 164, "pages": 146, "help": {"title": "Contrast"}},
@@ -416,7 +421,8 @@ class FetchTests(unittest.TestCase):
                   {"rule_id": 111, "conformance": "aaa", "occurrences": 180574, "pages": 3609, "help": {"title": "Target size"}}]
         fetch.add_points(issues, {2: 10424, 69: 363828, 57: 7531, 53: 2910, 111: 9542})
         # Only the site target's checks (A, AA, ARIA) get points; best practices and AAA
-        # have Siteimprove points too (0.44, 1.57) but they don't move the target score.
+        # have Siteimprove points too (0.44, 1.57), but fixing them raises the score and the
+        # target score alike, so they don't close the gap.
         self.assertEqual([i["points_you_can_gain"] for i in issues], [1.2, None, 0.53, None, None])
         rules = {row["rule_id"]: row for row in fetch.build_rule_rollup([({"id": 7}, issues)])["rules"]}
         self.assertEqual(rules[2]["sites"], [[7, 1212, 688, 1.2]])

@@ -25,7 +25,7 @@
 
   const isPoints = v => typeof v === "number" && Number.isFinite(v);
   const round2 = v => Math.round(v * 100) / 100;
-  const NOT_IN_TARGET = "Not part of the site target (Level A, AA and ARIA), so fixing it doesn't move the target score.";
+  const NOT_IN_TARGET = "Not part of the site target (Level A, AA and ARIA). Fixing it raises a site's score and its target score by the same amount, so the gap between them stays the same.";
 
   function pct(part, total) {
     if (part === null || part === undefined || !total) return null;
