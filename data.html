@@ -65,30 +65,33 @@
           <div class="filter-row" id="filter-platform"></div>
         </div>
       </div>
-      <div class="filter-row" role="group" aria-labelledby="scan-label">
-        <span class="filter-label" id="scan-label">Last check</span>
-        <div class="filter-row" id="filter-scan"></div>
+      <div class="filter-row level-filter-row" id="level-filter-row" role="group" aria-labelledby="level-label">
+        <span class="filter-label" id="level-label">Issue type</span>
+        <div class="level-filter" id="filter-level"></div>
       </div>
       <div class="filter-row">
         <label class="filter-label" for="search">Find a site</label>
         <input id="search" class="text-input" type="search" placeholder="Name or web address" autocomplete="off" />
-        <button type="button" class="btn" id="more-filters-toggle" aria-expanded="false" aria-controls="more-filters">More filters</button>
-      </div>
-      <div id="more-filters" class="more-filters" hidden>
-        <div class="filter-row" role="group" aria-labelledby="tags-label">
-          <span class="filter-label" id="tags-label">Labels</span>
-          <div class="filter-row" id="filter-tags"></div>
-        </div>
-        <div class="filter-row" role="group" aria-labelledby="level-label">
-          <span class="filter-label" id="level-label">Issue type</span>
-          <div class="filter-row" id="filter-level"></div>
-        </div>
-        <p class="muted" id="exclusion-note" style="margin:0;font-size:14px"></p>
       </div>
       <div id="active-filters" class="filter-row" hidden>
         <span class="filter-label">Showing</span>
         <div class="filter-row" id="active-filter-chips"></div>
-        <button type="button" class="btn" id="clear-filters">Clear all</button>
+        <button type="button" class="btn" id="clear-filters">Reset all</button>
+      </div>
+      <div class="more-filters-bar">
+        <button type="button" class="btn more-toggle" id="more-filters-toggle" aria-expanded="false" aria-controls="more-filters"><span id="more-filters-label">More filters</span><span class="chev" aria-hidden="true"></span></button>
+        <span class="muted" id="more-filters-summary"></span>
+      </div>
+      <div id="more-filters" class="more-filters" hidden>
+        <div class="filter-row" role="group" aria-labelledby="scan-label">
+          <span class="filter-label" id="scan-label">Last check</span>
+          <div class="filter-row" id="filter-scan"></div>
+        </div>
+        <div class="filter-row" role="group" aria-labelledby="tags-label">
+          <span class="filter-label" id="tags-label">Labels</span>
+          <div class="filter-row" id="filter-tags"></div>
+        </div>
+        <p class="muted" id="exclusion-note" style="margin:0;font-size:14px"></p>
       </div>
       <p class="sr-only" id="filter-status" aria-live="polite"></p>
     </section>
@@ -167,9 +170,9 @@
           <div class="space-between">
             <h2 id="problem-list-heading">Problems</h2>
             <div class="seg" id="problem-sort" role="group" aria-label="Sort problems">
+              <button type="button" data-sort="points" aria-pressed="false" hidden>Most impact</button>
               <button type="button" data-sort="sites" aria-pressed="true">Most sites</button>
               <button type="button" data-sort="occurrences" aria-pressed="false">Most often</button>
-              <button type="button" data-sort="points" aria-pressed="false" hidden>Most points</button>
             </div>
           </div>
           <ul class="plain-list problem-list" id="problem-list"></ul>
@@ -266,8 +269,9 @@
         <li><strong>Overall score:</strong> Siteimprove’s DCI score, which also counts optional checks.</li>
         <li><strong>Issues (occurrences):</strong> each time a required check fails on a page.</li>
         <li><strong>Ready for manual testing:</strong> confirmed score of 93%+ (LSA AEM) or 98%+ (other platforms).</li>
+        <li><strong>Filters:</strong> every tab opens on sites whose last check worked (Last check is under More filters), and every tab but the Overview on the site target’s issue types (Level A, AA and ARIA). Issue type changes which issues are counted and listed, not which sites are shown, and the Overview always counts the site target’s issues. Reset all goes back to these defaults.</li>
         <li><strong>Level A, AA:</strong> WCAG levels Title II requires. <strong>ARIA:</strong> code that describes controls to screen readers. <strong>Best practices:</strong> optional.</li>
-        <li><strong>Points you can gain:</strong> how many points fixing one problem adds toward a site’s target score in Siteimprove, worked out the way Siteimprove’s Issues table does. Only Level A, AA and ARIA problems count, as in the site target. For most sites the points add up to the gap between the score and the target score, but for about 1 in 10 they don’t quite match. Colour contrast’s points are what’s left of that gap, and are blank where it doesn’t add up. For a problem, the figure is what a site in view that has it gains, on average. “Most points” adds the points up across the sites in view (every site, or a platform or tag you’ve filtered to), so a problem found on many sites comes before one worth as much on a few. Best practices and WCAG 2.2-only checks have none.</li>
+        <li><strong>Points you can gain:</strong> how many points fixing one problem adds toward a site’s target score in Siteimprove, worked out the way Siteimprove’s Issues table does. Only Level A, AA and ARIA problems count, as in the site target. For most sites the points add up to the gap between the score and the target score, but for about 1 in 10 they don’t quite match. Colour contrast’s points are what’s left of that gap, and are blank where it doesn’t add up. For a problem, the figure is what a site in view that has it gains, on average. “Most impact”, the order the list opens in, adds the points up across the sites in view (every site, or a platform or tag you’ve filtered to), so a problem found on many sites comes before one worth as much on a few. Best practices and WCAG 2.2-only checks have none.</li>
         <li><strong>Open in Siteimprove:</strong> opens the same site or problem in Siteimprove, in a new tab. You need a Siteimprove login with access to that site.</li>
         <li>Missing data shows as “—”, never zero. Test and development sites are hidden.</li>
       </ul>
