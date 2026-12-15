@@ -377,15 +377,23 @@ class FetchTests(unittest.TestCase):
 
     def test_points_reach_the_rule_rollup(self):
         issues = [{"rule_id": 2, "conformance": "a", "occurrences": 1212, "pages": 688, "help": {"title": "Image"}},
-                  {"rule_id": 69, "conformance": "aa", "occurrences": 164, "pages": 146, "help": {"title": "Contrast"}}]
-        fetch.add_points(issues, {2: 10424, 69: 363828})
-        self.assertEqual([i["points_you_can_gain"] for i in issues], [1.2, None])
+                  {"rule_id": 69, "conformance": "aa", "occurrences": 164, "pages": 146, "help": {"title": "Contrast"}},
+                  {"rule_id": 57, "conformance": "aria", "occurrences": 473354, "pages": 3609, "help": {"title": "Landmark"}},
+                  {"rule_id": 53, "conformance": "si", "occurrences": 934, "pages": 872, "help": {"title": "Headings"}},
+                  {"rule_id": 111, "conformance": "aaa", "occurrences": 180574, "pages": 3609, "help": {"title": "Target size"}}]
+        fetch.add_points(issues, {2: 10424, 69: 363828, 57: 7531, 53: 2910, 111: 9542})
+        # Only the site target's checks (A, AA, ARIA) get points; best practices and AAA
+        # have Siteimprove points too (0.44, 1.57) but they don't move the target score.
+        self.assertEqual([i["points_you_can_gain"] for i in issues], [1.2, None, 0.53, None, None])
         rules = {row["rule_id"]: row for row in fetch.build_rule_rollup([({"id": 7}, issues)])["rules"]}
         self.assertEqual(rules[2]["sites"], [[7, 1212, 688, 1.2]])
         self.assertEqual(rules[69]["sites"], [[7, 164, 146, None]])
         self.assertIn("colour contrast", rules[69]["points_note"])
+        self.assertIsNone(rules[2]["points_note"])
+        self.assertEqual(rules[53]["points_note"], fetch.NOT_IN_TARGET_NOTE)
+        self.assertEqual(rules[111]["points_note"], fetch.NOT_IN_TARGET_NOTE)
         fetch.add_points(issues, None)
-        self.assertEqual([i["points_you_can_gain"] for i in issues], [None, None], "no passed counts, no points")
+        self.assertEqual([i["points_you_can_gain"] for i in issues], [None] * 5, "no passed counts, no points")
 
     def test_passed_counts_are_best_effort(self):
         with patch.object(fetch, "paginate", return_value=[{"rule_id": 2, "occurrences": 10}, {"rule_id": 2, "occurrences": 5},

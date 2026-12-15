@@ -71,6 +71,12 @@ NO_POINTS_RULES = {
     69: "Siteimprove scores colour contrast its own way, so points aren't calculated for it.",
     113: "A WCAG 2.2 check: Siteimprove's WCAG 2.1 scoring doesn't count it.",
 }
+# Only the site target's checks get points: Level A, AA and ARIA. The site's
+# target score is its score plus the points of those checks (it tallied for
+# American Culture and Psychology), so these points are what fixing an issue
+# adds toward the target. AAA and best-practice points don't move it.
+TARGET_LEVELS = ("A", "AA", "ARIA")
+NOT_IN_TARGET_NOTE = "Not part of the site target (Level A, AA and ARIA), so fixing it doesn't move the target score."
 
 # Lifecycle subdomain heuristics — first match wins.
 LIFECYCLE_PATTERNS = [
@@ -640,12 +646,15 @@ def points_you_can_gain(rule_id: Any, conformance: Any, failed: Any, passed: Any
 
 
 def add_points(issues: list[dict[str, Any]] | None, passed: dict[int, int] | None) -> None:
-    """Record points_you_can_gain on each confirmed issue (None when unknown)."""
+    """Record points_you_can_gain on each confirmed issue: its points toward the
+    site target score for Level A, AA and ARIA checks, None for every other
+    check and whenever the counts are unknown."""
     for issue in issues or []:
         rule_id = issue.get("rule_id")
+        in_target = normalize_level(issue.get("conformance")) in TARGET_LEVELS
         issue["points_you_can_gain"] = points_you_can_gain(
             rule_id, issue.get("conformance"), issue.get("occurrences"),
-            None if passed is None else passed.get(rule_id, 0))
+            None if passed is None else passed.get(rule_id, 0)) if in_target else None
 
 
 def aggregate_site_issues(issues: list[dict[str, Any]]) -> dict[str, Any]:
@@ -826,7 +835,8 @@ def _finalize_rule_rows(
                 )
             ]
             # Why this check has no points, for the dashboard to show.
-            bucket["points_note"] = NO_POINTS_RULES.get(bucket["rule_id"])
+            bucket["points_note"] = NO_POINTS_RULES.get(bucket["rule_id"]) or (
+                None if bucket["level"] in TARGET_LEVELS else NOT_IN_TARGET_NOTE)
         rows.append(bucket)
     rows.sort(key=lambda r: -r["total_occurrences"])
     return rows

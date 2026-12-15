@@ -573,7 +573,7 @@ function renderProblems(rows, filtered, allRows = rows) {
   const shown = state.problemShowAll ? ordered : ordered.slice(0, 8);
   const pointsBox = !pointsOn ? "" : `<div class="stat-box"><span class="label">Points you can gain</span><span class="value tnum">${fmtPointsTotal(selected.points)}</span>
       <span class="muted">${selected.points === null ? escapeHtml(selected.pointsNote || "Not calculated for these sites yet.")
-        : `on Siteimprove’s accessibility score, added up across ${fmtNumber(selected.pointsSites)} site${selected.pointsSites === 1 ? "" : "s"} (${fmtPoints(selected.points / selected.pointsSites)} each on average)`}</span></div>`;
+        : `toward the site target score, added up across ${fmtNumber(selected.pointsSites)} site${selected.pointsSites === 1 ? "" : "s"} (${fmtPoints(selected.points / selected.pointsSites)} each on average)`}</span></div>`;
   const byPlatform = ProblemsCore.groupCounts(sites, s => s.platform, 6);
   const byArea = ProblemsCore.groupCounts(sites, s => (s.tags || []).map(prettyTag).filter(t => !/^(wp|wp-.*|aem|lsa|custom sites|google-sites|omeka|cpanel|openshift|rails)$/i.test(t)), 6);
   const bars = (items, color) => items.length ? items.map(i => {
@@ -830,7 +830,7 @@ function siteProblems(site) {
       for (const [id, occ, , pts] of rule.sites) {
         const key = String(id);
         if (!siteRuleIndex.has(key)) siteRuleIndex.set(key, []);
-        siteRuleIndex.get(key).push({ rule, occurrences: occ, points: typeof pts === "number" ? pts : null });
+        siteRuleIndex.get(key).push({ rule, occurrences: occ, points: ProblemsCore.TARGET_LEVELS.includes(rule.level) && typeof pts === "number" ? pts : null });
       }
     }
   }
@@ -886,7 +886,7 @@ function openSite(id) {
         </ul></section>
         ${problems && problems.length ? `<section><h3>Biggest problems on this site</h3>
           <p class="muted" style="margin:0 0 8px;font-size:14px">${problems.byPoints
-            ? "Most points you can gain first, as in Siteimprove. Select a problem to see where it is in Siteimprove."
+            ? "Most points toward the site’s target score first, as Siteimprove counts them. Select a problem to see where it is in Siteimprove."
             : "Select a problem to see where it is in Siteimprove."}</p><ul class="kv-list">
           ${problems.map(p => {
             const gd = ProblemsCore.guidanceFor(p.rule, window.RuleGuidance), name = gd.plain || p.rule.title;

@@ -137,6 +137,22 @@ test("points you can gain add up over the sites in view and drive the points sor
   assert.deepEqual(P.sortRows(rows, "points").map(r => r.id), ["1", "2", "4", "5"], "most points first, unknown last");
   assert.equal(P.hasPoints(rows), true);
   assert.equal(P.hasPoints(P.aggregate(rules, sites, guide)), false, "older rules.json has no points");
-  assert.match(P.brief(row("1"), guide, 3, "All sites"), /Points you can gain: 1\.6 on Siteimprove's accessibility score, added up across 2 sites\./);
+  assert.match(P.brief(row("1"), guide, 3, "All sites"), /Points you can gain: 1\.6 toward the site target score, added up across 2 sites\./);
   assert.doesNotMatch(P.brief(row("4"), guide, 3, "All sites"), /Points you can gain/);
+});
+
+test("only site-target problems (A, AA, ARIA) have points, even when the data carries others", () => {
+  const scored = [
+    { rule_id: 1, title: "Link text", level: "A", sites: [[10, 40, 30, 0.89]] },
+    { rule_id: 2, title: "Landmarks", level: "ARIA", sites: [[12, 30, 5, 0.53]] },
+    { rule_id: 53, title: "Headings", level: "BP", sites: [[10, 934, 30, 0.44], [11, 98, 9, 0.41]] },
+  ];
+  const rows = P.aggregate(scored, sites, guide);
+  const row = id => rows.find(r => r.id === id);
+  assert.equal(row("1").points, 0.89);
+  assert.equal(row("2").points, 0.53);
+  assert.equal(row("53").points, null, "best practices don't move the target score");
+  assert.deepEqual(row("53").sites.map(s => s.points), [null, null]);
+  assert.match(row("53").pointsNote, /Not part of the site target/);
+  assert.deepEqual(P.sortRows(rows, "points").map(r => r.id), ["1", "2", "53"]);
 });

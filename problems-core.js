@@ -24,6 +24,7 @@
   const scopeOf = level => TARGET_LEVELS.includes(level) ? "target" : "all";
 
   const isPoints = v => typeof v === "number" && Number.isFinite(v);
+  const NOT_IN_TARGET = "Not part of the site target (Level A, AA and ARIA), so fixing it doesn't move the target score.";
 
   function pct(part, total) {
     if (part === null || part === undefined || !total) return null;
@@ -70,6 +71,8 @@
       const g = guidanceFor(rule, guide);
       const hasSiteData = Array.isArray(rule.sites);
       const scope = scopeOf(rule.level);
+      // Only site-target checks (Level A, AA and ARIA) have points toward the target score.
+      const targetRule = TARGET_LEVELS.includes(rule.level);
       let sites = [], occurrences, pages = null, every = null, points = null, pointsSites = 0;
       if (hasSiteData) {
         for (const [id, occ, pg, pts] of rule.sites) {
@@ -77,7 +80,7 @@
           if (!site) continue;
           const total = typeof site.pages === "number" ? site.pages : null;
           sites.push({ site, occurrences: occ || 0, pages: pg || 0, everywhere: !!(total && pg >= total * 0.8),
-            siteShare: pct(occ || 0, siteOccurrences(site, scope)), points: isPoints(pts) ? pts : null });
+            siteShare: pct(occ || 0, siteOccurrences(site, scope)), points: targetRule && isPoints(pts) ? pts : null });
         }
         sites.sort((a, b) => b.occurrences - a.occurrences);
         occurrences = sites.reduce((n, s) => n + s.occurrences, 0);
@@ -94,7 +97,7 @@
         id: String(rule.rule_id), rule, guidance: g, audience: g.audience || FALLBACK_AUDIENCE,
         name: g.plain || rule.title || "Unnamed check", level: rule.level || "",
         hasSiteData, sites, sitesAffected: hasSiteData ? sites.length : (rule.sites_affected || 0),
-        occurrences, pages, every, points, pointsSites, pointsNote: rule.points_note || null,
+        occurrences, pages, every, points, pointsSites, pointsNote: rule.points_note || (targetRule ? null : NOT_IN_TARGET),
       });
     }
     return rows.filter(r => r.sitesAffected > 0 || r.occurrences > 0);
@@ -154,7 +157,7 @@
         : `Found on ${row.sitesAffected} sites, ${row.occurrences.toLocaleString("en-US")} times (all sites; per-site detail not yet available).`,
     ];
     if (row.points !== null && row.points !== undefined) {
-      lines.push(`Points you can gain: ${row.points.toLocaleString("en-US", { maximumFractionDigits: 2 })} on Siteimprove's accessibility score, added up across ${row.pointsSites} site${row.pointsSites === 1 ? "" : "s"}.`);
+      lines.push(`Points you can gain: ${row.points.toLocaleString("en-US", { maximumFractionDigits: 2 })} toward the site target score, added up across ${row.pointsSites} site${row.pointsSites === 1 ? "" : "s"}.`);
     }
     if (share && share.occurrences.pct !== null) {
       const of = share.scope === "target" ? "target issues (Level A, AA and ARIA)" : "all issues";
