@@ -106,6 +106,24 @@
   function comparisonNote(c) {
     return `Each date is counted independently. Reliable scores: ${fmt(c.target.before_count)} of ${fmt(c.total_before)} sites on ${longDate(fromE.date)}; ${fmt(c.target.after_count)} of ${fmt(c.total_after)} on ${longDate(toE.date)}. Unavailable data is not zero.${c.target.same_sites ? " The same sites have reliable scores on both dates." : " Score coverage differs; changes are not a measure of improvement or regression."}`;
   }
+  // "In plain words": one sentence on how readiness and the average score moved.
+  function headline(c) {
+    const at = c.ready, pp = c.target.change, days = dayNum(toE.date) - dayNum(fromE.date);
+    const parts = [at.change === null || at.change === undefined ? `${fmt(at.after)} sites are ready for manual testing`
+      : at.change > 0 ? `${fmt(at.change)} more ${at.change === 1 ? "site is" : "sites are"} ready for manual testing (${fmt(at.after)} in all)`
+      : at.change < 0 ? `${fmt(-at.change)} fewer ${at.change === -1 ? "site is" : "sites are"} ready for manual testing (${fmt(at.after)} in all)`
+      : `${fmt(at.after)} sites are ready for manual testing, as before`];
+    if (c.target.after !== null && c.target.after !== undefined) {
+      parts.push(pp === null || pp === undefined ? `the average score is ${pct(c.target.after)}`
+        : Math.abs(pp) < 0.05 ? `the average score held at ${pct(c.target.after)}`
+        : `the average score ${pp > 0 ? "rose" : "fell"} ${fmt(Math.abs(pp), 1)} points to ${pct(c.target.after)}`);
+    }
+    return `Over ${fmt(days)} ${days === 1 ? "day" : "days"}, ${parts.join(", and ")}.`;
+  }
+  // The screen's one-line version of comparisonNote; exports keep the full caveat.
+  function coverageLine(c) {
+    return `Scores counted for ${fmt(c.target.before_count)} of ${fmt(c.total_before)} sites on ${longDate(fromE.date)} and ${fmt(c.target.after_count)} of ${fmt(c.total_after)} on ${longDate(toE.date)}${c.target.same_sites ? ", the same sites on both dates" : ""}.`;
+  }
   function inventoryChange(c) {
     const change = c.total_after - c.total_before;
     return change === 0 ? "No net change" : `${fmt(Math.abs(change))} ${change > 0 ? "more" : "fewer"} ${Math.abs(change) === 1 ? "site" : "sites"}`;
@@ -117,14 +135,14 @@
     el("inventory-before").textContent = fmt(c.total_before);
     el("inventory-after").textContent = fmt(c.total_after);
     el("inventory-change").textContent = inventoryChange(c);
-    for (const [id, label, count] of [
-      ["inventory-only-end", "View sites only at end", c.added],
-      ["inventory-only-start", "View sites only at start", c.removed],
+    for (const [id, label, count, where] of [
+      ["inventory-only-end", "only at the end", c.added, "found on the end date but not the start"],
+      ["inventory-only-start", "only at the start", c.removed, "found on the start date but not the end"],
     ]) {
-      el(id).textContent = `${label} (${fmt(count)})`;
+      el(id).textContent = `${fmt(count)} ${label}`;
+      el(id).setAttribute("aria-label", `${fmt(count)} ${label}: view the sites ${where}`);
       el(id).disabled = !count;
     }
-    el("inventory-note").textContent = inventoryNote(c);
   }
   function renderDateLabels() {
     document.querySelectorAll("[data-comparison-date]").forEach(node => {
@@ -162,7 +180,7 @@
       b.setAttribute("aria-pressed", String(!b.disabled && b.dataset.period === period));
     }
     el("shortcut-note").hidden = !missing.length;
-    el("shortcut-note").textContent = missing.length ? `${missing.join(", ").replace(/, ([^,]*)$/, " and $1")} ${missing.length === 1 ? "turns" : "turn"} on once there is a snapshot that far back. Tracking starts ${longDate(entries[0].date)}.` : "";
+    el("shortcut-note").textContent = missing.length ? `${missing.join(", ").replace(/, ([^,]*)$/, " and $1")} ${missing.length === 1 ? "opens" : "open"} once there’s a snapshot that far back.` : "";
 
     // Platform inventory for each selected date, respecting every other filter.
     const counts = new Map();
@@ -342,8 +360,9 @@
     const span = Math.max(1, dN - d0);
     const x = e => pts.length === 1 ? 50 : (dayNum(e.date) - d0) / span * 100;
     const y = v => Math.max(5, Math.min(95, 100 - (v - lo) / (hi - lo) * 100));
-    // Scores that sit close together get extra decimals, so they aren't all shown as the same number.
-    const digits = scoreDigits(vals), show = v => pct(v, digits);
+    // Scores that sit close together get extra decimals, so they aren't all shown as the same number;
+    // the chart's labels stop at two, and the table below keeps the full precision.
+    const digits = scoreDigits(vals), show = v => pct(v, Math.min(digits, 2));
     const tableDigits = scoreDigits(all.map(value).filter(v => v !== null && v !== undefined));
     let path = "", prev = null;
     pts.forEach(e => {
@@ -380,9 +399,12 @@
     else {
       const change = b - a, changeDigits = Math.max(2, digits);
       const moved = Number(Math.abs(change).toFixed(changeDigits)) !== 0;
-      el("trend-summary").textContent = `${moved ? `The average score ${change > 0 ? "rose" : "fell"} by ${fmt(Math.abs(change), changeDigits)} percentage points` : "The average score did not change"}: ${show(a)} on ${longDate(pts[0].date)}, ${show(b)} on ${longDate(pts.at(-1).date)}.${moved && range < 1 ? " The chart is zoomed in so this small change is visible." : ""}`;
+      // Two decimals at most here, unless a tiny change needs more to show; the axis and table keep the finer zoom.
+      const d = Math.abs(change) >= 0.005 ? Math.min(digits, 2) : changeDigits;
+      const brief = v => pct(v, d);
+      el("trend-summary").textContent = `${moved ? `${change > 0 ? "Up" : "Down"} ${fmt(Math.abs(change), Math.max(d, 2))} points` : "No change"}, from ${brief(a)} to ${brief(b)}.${moved && range < 1 ? " Zoomed in to show the change." : ""}`;
     }
-    el("trend-summary").textContent += `${vals.length ? "" : "No reliable scores for the active filters in this date range."} Showing ${filterText()}. Each date uses its own sites with reliable scores; coverage can change.`;
+    if (!vals.length) el("trend-summary").textContent = "No reliable scores for the active filters in this date range.";
     el("trend-max").textContent = vals.length ? show(hi) : "";
     el("trend-min").textContent = vals.length ? show(lo) : "";
     // Short ranges get date labels; longer ranges get month labels.
@@ -390,6 +412,8 @@
     if (span <= 62) {
       const step = Math.max(1, Math.ceil(pts.length / 7));
       pts.forEach((e, i) => { if (i % step === 0 || i === pts.length - 1) ticks.push([x(e), `${SHORT[Number(e.date.slice(5, 7)) - 1]} ${Number(e.date.slice(8, 10))}`]); });
+      // The end date's label always shows; drop the one before it if the two would overlap.
+      if (ticks.length > 1 && ticks.at(-1)[0] - ticks.at(-2)[0] < 9) ticks.splice(-2, 1);
     } else {
       const start = new Date(pts[0].date + "T00:00:00Z"); start.setUTCDate(1); start.setUTCMonth(start.getUTCMonth() + 1);
       for (let d = new Date(start); dayNum(d.toISOString().slice(0, 10)) <= dN; d.setUTCMonth(d.getUTCMonth() + 1)) {
@@ -415,29 +439,31 @@
     el("report").hidden = false;
     renderDateLabels();
     renderInventory(c);
-    el("live-status").textContent = `Comparing ${longDate(fromE.date)} to ${longDate(toE.date)}, ${filterText()}. ${inventoryChange(c)}. ${comparisonNote(c)}`;
-    el("comparison-context").textContent = `Snapshots pulled ${before.generated_at} and ${after.generated_at} (Detroit dates ${before.reporting_date} and ${after.reporting_date}). Showing ${filterText()}. Today’s department list is used for both dates.`;
-    el("comparison-coverage").textContent = comparisonNote(c);
+    el("live-status").textContent = `Comparing ${longDate(fromE.date)} to ${longDate(toE.date)}, ${filterText()}. ${inventoryChange(c)}.`;
+    el("comparison-context").textContent = "Nightly snapshots, dated in Detroit time. Today’s department list is used for both dates.";
+    el("comparison-coverage").textContent = coverageLine(c);
     el("departments-note").textContent = comparisonNote(c);
     el("sites-note").textContent = comparisonNote(c);
     const at = c.ready, occ = c.headline_occurrences;
     const occPct = occ.change === null || !occ.before ? null : occ.change / occ.before * 100;
     const pp = c.target.change;
     const setAside = c.added + c.removed + c.gaps;
-    el("headline").textContent = `${longDate(fromE.date)} to ${longDate(toE.date)}: ${fmt(at.before)} → ${fmt(at.after)} sites ready for manual testing. Average score ${pct(c.target.before)} → ${pct(c.target.after)}. Issues ${fmt(occ.before)} → ${fmt(occ.after)}.`;
-    const card = (title, now, from, delta, note) => `<div class="card kpi"><h3>${escape(title)}</h3>
-      <div class="pill-row" style="align-items:baseline"><span class="kpi-value tnum">${escape(now)}</span><span class="muted tnum">from ${escape(from)}</span></div>${delta}<span class="muted" style="font-size:14px">${escape(note)}</span></div>`;
+    el("headline").textContent = headline(c);
+    // Each card: the number, where it started and the change. Coverage is said once, in the strip above.
+    const card = (title, now, from, delta, extra = "") => `<div class="card kpi"><h3>${escape(title)}</h3>
+      <div class="pill-row" style="align-items:baseline"><span class="kpi-value tnum">${escape(now)}</span><span class="muted tnum">from ${escape(from)}</span></div>${delta}${extra}</div>`;
+    // Sites that crossed the ready line between the dates, among sites with a score on both.
+    const crossing = (filter, n, arrow, words) => `<button type="button" class="kpi-cross__btn kpi-cross__btn--${filter}" data-site-filter="${filter}"
+      aria-label="${fmt(n)} ${words}: view these sites">${arrow} <strong class="tnum" id="wp-${filter}">${fmt(n)}</strong> ${words}</button>`;
+    const crossings = c.ready_matched
+      ? `<div class="kpi-cross">${crossing("up", c.newly_ready, "↑", "became ready")}${crossing("down", c.regressed, "↓", "no longer ready")}</div>`
+      : `<span class="muted kpi-note">Crossings need scores on both dates.</span>`;
     el("metrics").innerHTML = [
-      card("Sites ready for manual testing", fmt(at.after), fmt(at.before), metricPill(at, true, `${signed(at.change)} sites`), `93%+ for LSA AEM, 98%+ for others. ${metricCoverage(at)}`),
-      card("Average score", pct(c.target.after), pct(c.target.before), metricPill(c.target, true, `${signed(pp, 2)} points`), metricCoverage(c.target)),
-      card("Issues (occurrences)", fmt(occ.after), fmt(occ.before), metricPill({ ...occ, change: occPct }, false, `${signed(occPct, 1)}% detected`), metricCoverage(occ)),
+      card("Sites ready for manual testing", fmt(at.after), fmt(at.before), metricPill(at, true, `${signed(at.change)} sites`),
+        `<span class="muted kpi-note">93%+ for LSA AEM, 98%+ for others</span>${crossings}`),
+      card("Average score", pct(c.target.after), pct(c.target.before), metricPill(c.target, true, `${signed(pp, 2)} points`)),
+      card("Issues (occurrences)", fmt(occ.after), fmt(occ.before), metricPill({ ...occ, change: occPct }, false, `${signed(occPct, 1)}% detected`)),
     ].join("");
-
-    el("wp-up").textContent = fmt(c.newly_ready);
-    el("wp-down").textContent = fmt(c.regressed);
-    el("wp-note").textContent = c.ready_matched
-      ? `Crossings only: ${fmt(c.ready_matched)} sites with reliable scores on both dates. Daily ready totals above are counted independently.`
-      : "Needs scores on both dates.";
 
     const total = c.matched + setAside || 1;
     const cov = [
@@ -884,6 +910,13 @@
       const d = e.target.closest("[data-department]");
       if (d) { department = d.dataset.department; siteFilter = "all"; render(); setTab("sites"); el("sites-heading").focus(); return; }
       if (e.target.closest("#clear-from-table")) clearAll();
+      // "How these numbers work" opens the glossary, where the caveats live.
+      if (e.target.closest("[data-open-glossary]")) {
+        const glossary = document.querySelector("details.glossary");
+        glossary.open = true;
+        glossary.scrollIntoView({ block: "start" });
+        glossary.querySelector("summary").focus();
+      }
     });
     document.querySelectorAll("th[data-sort]").forEach(header => header.querySelector("button").addEventListener("click", () => {
       direction = sort === header.dataset.sort ? -direction : 1;
