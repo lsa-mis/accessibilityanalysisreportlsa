@@ -168,6 +168,20 @@
 /* Share fill: the tint runs to --fill; the % is also in the box's text. */
 .stat-box--fill { background: linear-gradient(to right, #DCE7F3 var(--fill, 0%), var(--card) var(--fill, 0%)); }
 .stat-pct { font-size: 16px; font-weight: 700; }
+/* Points you can gain spans the whole row in the maize of the points chips: the number
+   beside its sentence, and a note on its own smaller line, so long notes read across. */
+.stat-box--points {
+  grid-column: 1 / -1; display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-areas: "label label" "value text"; gap: 2px 16px; align-items: baseline;
+  background: #FFFBEA; border-color: #E8C547;
+}
+.stat-box--points .label { grid-area: label; }
+.stat-box--points .value { grid-area: value; font-size: 28px; line-height: 1.2; }
+.stat-box--points .points-text { grid-area: text; color: var(--ink-2); max-width: 80ch; }
+.points-note { display: block; margin-top: 4px; font-size: 14px; color: var(--muted); }
+@media (max-width: 520px) {
+  .stat-box--points { grid-template-columns: minmax(0, 1fr); grid-template-areas: "label" "value" "text"; }
+}
 .share-table th[scope="row"] { text-align: left; font-weight: 700; }
 .share-cell { display: flex; align-items: center; gap: 8px; min-width: 120px; }
 .share-cell .bar { flex: 1; height: 10px; }

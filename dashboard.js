@@ -625,9 +625,10 @@ function renderProblems(rows, filtered, allRows = rows) {
   const bySitePoints = sortBy === "points" && selected.pointsPerSite !== null;
   const ordered = bySitePoints ? sites.slice().sort((a, b) => (b.points ?? -1) - (a.points ?? -1) || b.occurrences - a.occurrences) : sites;
   const shown = state.problemShowAll ? ordered : ordered.slice(0, 8);
-  const pointsBox = !pointsOn ? "" : `<div class="stat-box"><span class="label">Points you can gain</span><span class="value tnum">${fmtPoints(selected.pointsPerSite)}</span>
-      <span class="muted">${selected.pointsPerSite === null ? escapeHtml(selected.pointsNote || "Not calculated for these sites yet.")
-        : `per site toward the site target score, across ${fmtNumber(selected.pointsSites)} site${selected.pointsSites === 1 ? "" : "s"} in view.${selected.pointsNote ? " " + escapeHtml(selected.pointsNote) : ""}`}</span></div>`;
+  // A full-width box: the number beside its sentence, and any note on its own smaller line below.
+  const pointsBox = !pointsOn ? "" : `<div class="stat-box stat-box--points"><span class="label">Points you can gain</span><span class="value tnum">${fmtPoints(selected.pointsPerSite)}</span>
+      <span class="points-text">${selected.pointsPerSite === null ? escapeHtml(selected.pointsNote || "Not calculated for these sites yet.")
+        : `per site toward the site target score, across ${fmtNumber(selected.pointsSites)} site${selected.pointsSites === 1 ? "" : "s"} in view.${selected.pointsNote ? ` <span class="points-note">${escapeHtml(selected.pointsNote)}</span>` : ""}`}</span></div>`;
   const byPlatform = ProblemsCore.groupCounts(sites, s => s.platform, 6);
   const byArea = ProblemsCore.groupCounts(sites, s => (s.tags || []).map(prettyTag).filter(t => !/^(wp|wp-.*|aem|lsa|custom sites|google-sites|omeka|cpanel|openshift|rails)$/i.test(t)), 6);
   const bars = (items, color) => items.length ? items.map(i => {
