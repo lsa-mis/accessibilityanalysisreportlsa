@@ -1,4 +1,5 @@
 import copy
+import csv
 import gzip
 import io
 import json
@@ -339,39 +340,99 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(tag_rules[10]["total_occurrences"], 7)
         self.assertEqual(tag_rules[10]["sites_affected"], 1)
 
-    def test_points_match_siteimprove_issues_table_exports(self):
-        # (rule, conformance, failed, passed, "Points you can gain") from Siteimprove's
-        # Issues table exports for Psychology and the College Site of LSA, December 2026,
-        # with each check's passed count from the API.
-        cases = [
-            (111, "aaa", 180574, 9542, 1.57), (84, "a", 16, 2, 1.52), (2, "a", 1212, 10424, 1.20),
-            (11, "a", 1325, 333083, 0.89), (57, "aria", 473354, 7531, 0.53), (60, "si", 1, 0, 0.53),
-            (53, "si", 934, 2910, 0.44), (72, "si", 4, 32415, 0.08), (73, "aaa", 16107, 13982, 1.48),
-            (77, "a", 203, 2530, 1.06), (1, "a", 1, 2016, 0.14), (59, "si", 1, 2016, 0.05),
-            (18, "aria", 18, 5964, 0.18), (61, "si", 3, 2013, 0.10),
-        ]
-        for rule_id, conformance, failed, passed, expected in cases:
-            self.assertEqual(fetch.points_you_can_gain(rule_id, conformance, failed, passed), expected, f"rule {rule_id}")
+    def test_points_match_every_row_of_siteimprove_exports(self):
+        # Every row of Siteimprove's Issues table exports ("Points you can gain") for American
+        # Culture, Psychology and the College Site of LSA, December 2026, with each check's
+        # failed and passed counts from the API at the same time (the API diagnostic).
+        path = Path(__file__).resolve().parent / "fixtures" / "siteimprove-points.csv"
+        with path.open(encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(len(rows), 75)
+        matched = 0
+        for row in rows:
+            rule_id = int(row["rule_id"])
+            points = fetch.points_you_can_gain(rule_id, row["conformance"], int(row["failed"]), int(row["passed"]))
+            with self.subTest(site=row["site"], check=row["check"]):
+                if rule_id in fetch.NO_POINTS_RULES:
+                    # Colour contrast: no count-based formula reproduces Siteimprove's value.
+                    self.assertIsNone(points)
+                else:
+                    self.assertEqual(points, float(row["siteimprove_points"]))
+                    matched += 1
+        self.assertEqual(matched, 69, "every non-contrast row matches Siteimprove to the hundredth")
+
+    def test_contrast_points_come_from_the_target_gap(self):
+        # AA contrast (rule 69) gets what's left of target score - score after the site's
+        # other A, AA and ARIA points. Scores are the API's for the three exported sites.
+        path = Path(__file__).resolve().parent / "fixtures" / "siteimprove-points.csv"
+        with path.open(encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        scores = {"American Culture": (78.97, 85.96, 0.0), "Psychology": (74.76, 82.76, 0.01), "College Site of LSA": (65.51, 74.76, None)}
+        for site, (score, target, expected) in scores.items():
+            mine = [r for r in rows if r["site"] == site]
+            issues = [{"rule_id": int(r["rule_id"]), "conformance": r["conformance"], "occurrences": int(r["failed"])} for r in mine]
+            fetch.add_points(issues, {int(r["rule_id"]): int(r["passed"]) for r in mine},
+                             {"accessibility_dci_score": score, "accessibility_dci_target_score": target})
+            with self.subTest(site=site):
+                # Siteimprove shows 0.00 for all three; the API rounds both scores, so ±0.01.
+                # LSA's leftover (-1.56) isn't one check's worth, so it stays unknown.
+                self.assertEqual(next(i for i in issues if i["rule_id"] == 69)["points_you_can_gain"], expected)
+
+        def contrast(score, target, passed={2: 10424, 69: 363828}):
+            issues = [{"rule_id": 2, "conformance": "a", "occurrences": 1212},
+                      {"rule_id": 69, "conformance": "aa", "occurrences": 164}]
+            fetch.add_points(issues, passed, None if target is None else
+                             {"accessibility_dci_score": score, "accessibility_dci_target_score": target})
+            return issues[1]["points_you_can_gain"]
+        # Image missing alt text is worth 1.198 here, so the leftover is target - score - 1.198.
+        self.assertEqual(contrast(80, 81.72), 0.52)
+        self.assertEqual(contrast(80, 81.16), 0.0, "a little below 0 is rounding")
+        self.assertEqual(contrast(80, 82.80), 1.58, "capped at one check's worth")
+        self.assertIsNone(contrast(80, 81.00), "too far below 0")
+        self.assertIsNone(contrast(80, 83.00), "more than one check's worth")
+        self.assertIsNone(contrast(80, 0), "no site target yet")
+        self.assertIsNone(contrast(80, None))
+        self.assertIsNone(contrast(80, 81.72, passed=None), "no passed counts, no points")
+
+    def test_points_edge_cases(self):
         # Colour contrast and the WCAG 2.2-only check get no points, with a reason.
         self.assertIsNone(fetch.points_you_can_gain(69, "aa", 164, 363828))
         self.assertIsNone(fetch.points_you_can_gain(113, "aa", 29154, 160962))
         self.assertTrue(fetch.NO_POINTS_RULES[69])
+        self.assertTrue(fetch.NO_POINTS_RULES[113])
+        # A check that never passed is worth its full share.
+        self.assertEqual(fetch.points_you_can_gain(60, "si", 1, 0), 0.53)
+        self.assertEqual(fetch.points_you_can_gain(84, "a", 3, 0), 1.58)
         # Unknown passed counts or bad input give no points, never a guess.
         self.assertIsNone(fetch.points_you_can_gain(2, "a", 1212, None))
         self.assertIsNone(fetch.points_you_can_gain(2, "a", 0, 10))
         self.assertIsNone(fetch.points_you_can_gain(2, None, 5, 10))
 
+    def test_page_and_fetch_share_the_not_in_target_note(self):
+        # The page keeps its own copy for data written before the fetch added the note.
+        page = (Path(__file__).resolve().parents[1] / "problems-core.js").read_text(encoding="utf-8")
+        self.assertIn(f"const NOT_IN_TARGET = {json.dumps(fetch.NOT_IN_TARGET_NOTE)};", page)
+
     def test_points_reach_the_rule_rollup(self):
         issues = [{"rule_id": 2, "conformance": "a", "occurrences": 1212, "pages": 688, "help": {"title": "Image"}},
-                  {"rule_id": 69, "conformance": "aa", "occurrences": 164, "pages": 146, "help": {"title": "Contrast"}}]
-        fetch.add_points(issues, {2: 10424, 69: 363828})
-        self.assertEqual([i["points_you_can_gain"] for i in issues], [1.2, None])
+                  {"rule_id": 69, "conformance": "aa", "occurrences": 164, "pages": 146, "help": {"title": "Contrast"}},
+                  {"rule_id": 57, "conformance": "aria", "occurrences": 473354, "pages": 3609, "help": {"title": "Landmark"}},
+                  {"rule_id": 53, "conformance": "si", "occurrences": 934, "pages": 872, "help": {"title": "Headings"}},
+                  {"rule_id": 111, "conformance": "aaa", "occurrences": 180574, "pages": 3609, "help": {"title": "Target size"}}]
+        fetch.add_points(issues, {2: 10424, 69: 363828, 57: 7531, 53: 2910, 111: 9542})
+        # Only the site target's checks (A, AA, ARIA) get points; best practices and AAA
+        # have Siteimprove points too (0.44, 1.57), but fixing them raises the score and the
+        # target score alike, so they don't close the gap.
+        self.assertEqual([i["points_you_can_gain"] for i in issues], [1.2, None, 0.53, None, None])
         rules = {row["rule_id"]: row for row in fetch.build_rule_rollup([({"id": 7}, issues)])["rules"]}
         self.assertEqual(rules[2]["sites"], [[7, 1212, 688, 1.2]])
         self.assertEqual(rules[69]["sites"], [[7, 164, 146, None]])
         self.assertIn("colour contrast", rules[69]["points_note"])
+        self.assertIsNone(rules[2]["points_note"])
+        self.assertEqual(rules[53]["points_note"], fetch.NOT_IN_TARGET_NOTE)
+        self.assertEqual(rules[111]["points_note"], fetch.NOT_IN_TARGET_NOTE)
         fetch.add_points(issues, None)
-        self.assertEqual([i["points_you_can_gain"] for i in issues], [None, None], "no passed counts, no points")
+        self.assertEqual([i["points_you_can_gain"] for i in issues], [None] * 5, "no passed counts, no points")
 
     def test_passed_counts_are_best_effort(self):
         with patch.object(fetch, "paginate", return_value=[{"rule_id": 2, "occurrences": 10}, {"rule_id": 2, "occurrences": 5},

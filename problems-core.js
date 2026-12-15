@@ -24,6 +24,8 @@
   const scopeOf = level => TARGET_LEVELS.includes(level) ? "target" : "all";
 
   const isPoints = v => typeof v === "number" && Number.isFinite(v);
+  const round2 = v => Math.round(v * 100) / 100;
+  const NOT_IN_TARGET = "Not part of the site target (Level A, AA and ARIA). Fixing it raises a site's score and its target score by the same amount, so the gap between them stays the same.";
 
   function pct(part, total) {
     if (part === null || part === undefined || !total) return null;
@@ -70,23 +72,30 @@
       const g = guidanceFor(rule, guide);
       const hasSiteData = Array.isArray(rule.sites);
       const scope = scopeOf(rule.level);
-      let sites = [], occurrences, pages = null, every = null, points = null, pointsSites = 0;
+      // Only site-target checks (Level A, AA and ARIA) have points toward the target score.
+      const targetRule = TARGET_LEVELS.includes(rule.level);
+      let sites = [], occurrences, pages = null, every = null, pointsPerSite = null, pointsTotal = null, pointsSites = 0;
       if (hasSiteData) {
         for (const [id, occ, pg, pts] of rule.sites) {
           const site = siteIndex.get(String(id));
           if (!site) continue;
           const total = typeof site.pages === "number" ? site.pages : null;
           sites.push({ site, occurrences: occ || 0, pages: pg || 0, everywhere: !!(total && pg >= total * 0.8),
-            siteShare: pct(occ || 0, siteOccurrences(site, scope)), points: isPoints(pts) ? pts : null });
+            siteShare: pct(occ || 0, siteOccurrences(site, scope)), points: targetRule && isPoints(pts) ? pts : null });
         }
         sites.sort((a, b) => b.occurrences - a.occurrences);
         occurrences = sites.reduce((n, s) => n + s.occurrences, 0);
         pages = sites.reduce((n, s) => n + s.pages, 0);
         every = sites.filter(s => s.everywhere).length;
-        // Points added up over the sites in view that have them; null when none do.
-        const scored = sites.filter(s => s.points !== null);
+        // Points over the sites in view that have them: added up for the "Most points"
+        // order, so a problem on many sites comes before one worth as much on a few,
+        // and shown as what one of those sites gains on average. Null when none have any.
+        const scored = sites.map(s => s.points).filter(p => p !== null);
         pointsSites = scored.length;
-        if (scored.length) points = Math.round(scored.reduce((n, s) => n + s.points, 0) * 100) / 100;
+        if (scored.length) {
+          pointsTotal = scored.reduce((n, p) => n + p, 0);
+          pointsPerSite = round2(pointsTotal / scored.length);
+        }
       } else {
         occurrences = rule.total_occurrences || 0;
       }
@@ -94,7 +103,7 @@
         id: String(rule.rule_id), rule, guidance: g, audience: g.audience || FALLBACK_AUDIENCE,
         name: g.plain || rule.title || "Unnamed check", level: rule.level || "",
         hasSiteData, sites, sitesAffected: hasSiteData ? sites.length : (rule.sites_affected || 0),
-        occurrences, pages, every, points, pointsSites, pointsNote: rule.points_note || null,
+        occurrences, pages, every, pointsPerSite, pointsTotal, pointsSites, pointsNote: rule.points_note || (targetRule ? null : NOT_IN_TARGET),
       });
     }
     return rows.filter(r => r.sitesAffected > 0 || r.occurrences > 0);
@@ -106,9 +115,10 @@
     return chosen.size ? rows.filter(r => chosen.has(r.level)) : rows;
   }
 
-  // by: "sites" (default), "occurrences" or "points" (points you can gain; rows without points last).
+  // by: "sites" (default), "occurrences" or "points" (points you can gain added up
+  // over the sites in view; rows without points last).
   function sortRows(rows, by) {
-    const pts = r => r.points === null || r.points === undefined ? -1 : r.points;
+    const pts = r => r.pointsTotal === null || r.pointsTotal === undefined ? -1 : r.pointsTotal;
     return rows.slice().sort((a, b) => by === "occurrences"
       ? b.occurrences - a.occurrences || b.sitesAffected - a.sitesAffected
       : by === "points"
@@ -117,7 +127,7 @@
   }
 
   // True once the data carries points you can gain for any problem.
-  const hasPoints = rows => (rows || []).some(r => r.points !== null && r.points !== undefined);
+  const hasPoints = rows => (rows || []).some(r => r.pointsPerSite !== null && r.pointsPerSite !== undefined);
 
   // One card per audience: topics, unique sites (when per-site data exists)
   // and share of all occurrences in view.
@@ -153,8 +163,8 @@
         ? `Found on ${row.sitesAffected} of ${totalSites} sites, ${row.occurrences.toLocaleString("en-US")} times${row.every ? `; on almost every page of ${row.every} sites` : ""}.`
         : `Found on ${row.sitesAffected} sites, ${row.occurrences.toLocaleString("en-US")} times (all sites; per-site detail not yet available).`,
     ];
-    if (row.points !== null && row.points !== undefined) {
-      lines.push(`Points you can gain: ${row.points.toLocaleString("en-US", { maximumFractionDigits: 2 })} on Siteimprove's accessibility score, added up across ${row.pointsSites} site${row.pointsSites === 1 ? "" : "s"}.`);
+    if (row.pointsPerSite !== null && row.pointsPerSite !== undefined) {
+      lines.push(`Points you can gain toward the site target score: ${row.pointsPerSite.toFixed(2)} per site, across ${row.pointsSites} site${row.pointsSites === 1 ? "" : "s"}.`);
     }
     if (share && share.occurrences.pct !== null) {
       const of = share.scope === "target" ? "target issues (Level A, AA and ARIA)" : "all issues";

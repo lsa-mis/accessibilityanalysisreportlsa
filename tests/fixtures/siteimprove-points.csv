@@ -1,0 +1,76 @@
+site,site_id,rule_id,check,conformance,failed,passed,siteimprove_points
+American Culture,25354385624,111,Interactive element does not meet enhanced size,aaa,21026,1910,1.57
+American Culture,25354385624,73,Line height is below minimum value,aaa,2524,1210,1.5
+American Culture,25354385624,57,Text not included in an ARIA landmark,aria,51411,1128,0.53
+American Culture,25354385624,66,Color contrast does not meet enhanced requirement,aaa,3717,37022,0.05
+American Culture,25354385624,68,Container element is empty,a,313,5600,1.05
+American Culture,25354385624,74,Font size is fixed,aaa,775,685,1.44
+American Culture,25354385624,85,Overuse of italics,si,149,3585,0.32
+American Culture,25354385624,53,Headings are not structured,si,98,257,0.41
+American Culture,25354385624,11,Link missing a text alternative,a,37,36447,0.55
+American Culture,25354385624,14,Visible label and accessible name do not match,a,24,36,1.24
+American Culture,25354385624,2,Image missing a text alternative,a,23,1415,0.69
+American Culture,25354385624,80,Line height is fixed,aaa,381,180,1.48
+American Culture,25354385624,62,Links are not clearly identifiable,a,114,493,1.17
+American Culture,25354385624,69,Color contrast does not meet minimum requirement,aa,23,37305,0
+American Culture,25354385624,13,Inline frame missing a text alternative,a,5,209,0.53
+American Culture,25354385624,78,Content missing after heading,si,4,789,0.13
+American Culture,25354385624,84,Scrollable element is not keyboard accessible,a,1,2,0.79
+American Culture,25354385624,60,Grouped form controls missing an accessible name,si,1,0,0.53
+American Culture,25354385624,64,Empty headings,a,2,909,0.25
+American Culture,25354385624,42,Role not inside the required context,a,3,33367,0.21
+American Culture,25354385624,71,Uneven spacing in text,aaa,2,3732,0.21
+American Culture,25354385624,70,HTML element is deprecated or obsolete,si,1,555,0.06
+Psychology,25354447410,111,Interactive element does not meet enhanced size,aaa,180574,9542,1.57
+Psychology,25354447410,80,Line height is fixed,aaa,4837,597,1.56
+Psychology,25354447410,84,Scrollable element is not keyboard accessible,a,16,2,1.52
+Psychology,25354447410,74,Font size is fixed,aaa,7324,4173,1.5
+Psychology,25354447410,73,Line height is below minimum value,aaa,15972,16447,1.47
+Psychology,25354447410,2,Image missing a text alternative,a,1212,10424,1.2
+Psychology,25354447410,14,Visible label and accessible name do not match,a,65,350,1.1
+Psychology,25354447410,11,Link missing a text alternative,a,1325,333083,0.89
+Psychology,25354447410,62,Links are not clearly identifiable,a,103,25168,0.72
+Psychology,25354447410,64,Empty headings,a,38,7415,0.65
+Psychology,25354447410,60,Grouped form controls missing an accessible name,si,1,0,0.53
+Psychology,25354447410,57,Text not included in an ARIA landmark,aria,473354,7531,0.53
+Psychology,25354447410,42,Role not inside the required context,a,56,273720,0.51
+Psychology,25354447410,68,Container element is empty,a,19,41764,0.44
+Psychology,25354447410,53,Headings are not structured,si,934,2910,0.44
+Psychology,25354447410,13,Inline frame missing a text alternative,a,7,1941,0.43
+Psychology,25354447410,85,Overuse of italics,si,867,31552,0.34
+Psychology,25354447410,78,Content missing after heading,si,51,5597,0.24
+Psychology,25354447410,71,Uneven spacing in text,aaa,3,32416,0.21
+Psychology,25354447410,72,Text in all caps,si,4,32415,0.08
+Psychology,25354447410,66,Color contrast does not meet enhanced requirement,aaa,23516,363220,0.04
+Psychology,25354447410,69,Color contrast does not meet minimum requirement,aa,164,363828,0
+College Site of LSA,25880949441,111,Interactive element does not meet enhanced size,aaa,92055,5337,1.57
+College Site of LSA,25880949441,73,Line height is below minimum value,aaa,16107,13982,1.48
+College Site of LSA,25880949441,57,Text not included in an ARIA landmark,aria,239578,5178,0.53
+College Site of LSA,25880949441,66,Color contrast does not meet enhanced requirement,aaa,51076,155128,0.12
+College Site of LSA,25880949441,53,Headings are not structured,si,1650,6281,0.43
+College Site of LSA,25880949441,74,Font size is fixed,aaa,2444,2459,1.45
+College Site of LSA,25880949441,2,Image missing a text alternative,a,1110,7983,1.21
+College Site of LSA,25880949441,85,Overuse of italics,si,376,29713,0.3
+College Site of LSA,25880949441,78,Content missing after heading,si,1060,7558,0.4
+College Site of LSA,25880949441,64,Empty headings,a,544,9403,1.08
+College Site of LSA,25880949441,69,Color contrast does not meet minimum requirement,aa,5418,188077,0.02
+College Site of LSA,25880949441,11,Link missing a text alternative,a,215,154647,0.71
+College Site of LSA,25880949441,80,Line height is fixed,aaa,1684,504,1.53
+College Site of LSA,25880949441,13,Inline frame missing a text alternative,a,44,1299,0.83
+College Site of LSA,25880949441,62,Links are not clearly identifiable,a,35,7369,0.64
+College Site of LSA,25880949441,72,Text in all caps,si,33,30056,0.18
+College Site of LSA,25880949441,68,Container element is empty,a,233,24913,0.85
+College Site of LSA,25880949441,42,Role not inside the required context,a,31,156366,0.46
+College Site of LSA,25880949441,14,Visible label and accessible name do not match,a,19,1147,0.67
+College Site of LSA,25880949441,84,Scrollable element is not keyboard accessible,a,7,2,1.43
+College Site of LSA,25880949441,18,ARIA attribute unsupported or prohibited,aria,18,5964,0.18
+College Site of LSA,25880949441,61,Page does not start with a level 1 heading,si,3,2013,0.1
+College Site of LSA,25880949441,71,Uneven spacing in text,aaa,5,30084,0.27
+College Site of LSA,25880949441,8,Form field missing a label,a,2,2051,0.23
+College Site of LSA,25880949441,77,Table cell missing context,a,203,2530,1.06
+College Site of LSA,25880949441,60,Grouped form controls missing an accessible name,si,1,0,0.53
+College Site of LSA,25880949441,76,Table header cell is missing a header role,a,5,1765,0.38
+College Site of LSA,25880949441,12,Button missing a text alternative,a,3,2792,0.28
+College Site of LSA,25880949441,4,Page language has not been identified,a,1,2016,0.14
+College Site of LSA,25880949441,1,Page missing a title,a,1,2016,0.14
+College Site of LSA,25880949441,59,Page missing headings,si,1,2016,0.05
