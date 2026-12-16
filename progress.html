@@ -63,7 +63,8 @@
     <div id="report-error" class="notice" role="alert" hidden></div>
     <div id="refresh-warning" class="notice" role="status" hidden></div>
 
-    <section class="card stack comparison-card" aria-labelledby="comparison-heading">
+    <!-- Shown once two snapshots are saved: there is nothing to choose before that. -->
+    <section class="card stack comparison-card" id="compare" aria-labelledby="comparison-heading" hidden>
       <h2 id="comparison-heading" class="sr-only">Choose what to compare</h2>
       <div class="space-between">
         <div class="pill-row" role="group" aria-label="Dates being compared">

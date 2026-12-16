@@ -21,7 +21,13 @@
 
   let entries = [], mapping = {}, fromE = null, toE = null, before = null, after = null, comparison = null;
   let sort = "site", direction = 1, generation = 0, period = "month", tab = "overview", siteFilter = "all", showAllSites = false;
-  let focusSummary = false, focusIssues = false;
+  // Where keyboard focus goes once the next comparison is drawn: an element's
+  // id, or a function that returns the element. Set by the controls inside the
+  // report that start a new comparison, because the report is hidden while
+  // the snapshots load, and that drops focus from the control that was used.
+  let focusAfterLoad = null;
+  // Two saved snapshots are the least a comparison needs.
+  const canCompare = () => entries.length >= 2;
   let issues = null, issueSort = "change", issueDirection = 1, issueFilter = "common";
   let picker = null, viewMonth = null, pickerOpener = null, exportTab = "summary", trendGeneration = 0;
   const platforms = new Set(), tags = new Set();
@@ -38,6 +44,13 @@
     return parts.join(", ");
   };
   function error(message) { el("report-error").textContent = message; el("report-error").hidden = false; }
+  // Moves keyboard focus to a table row, for "Show all", whose button is gone
+  // once it has been used. Rows are not focusable otherwise.
+  function focusRow(row) {
+    if (!row) return;
+    row.tabIndex = -1;
+    row.focus();
+  }
 
   async function snapshot(entry) {
     if (!cache.has(entry.path)) cache.set(entry.path, client.load(entry.path.replace(/\.json\.gz$/, "")).catch(failure => { cache.delete(entry.path); throw failure; }));
@@ -175,8 +188,9 @@
     // A shortcut is only offered when there is a snapshot that far back from the end date.
     const missing = [];
     for (const b of document.querySelectorAll("#shortcuts button")) {
-      b.disabled = !!toE && !periodStart(b.dataset.period);
-      if (b.disabled) missing.push(b.textContent.trim());
+      const tooFar = canCompare() && !!toE && !periodStart(b.dataset.period);
+      b.disabled = !canCompare() || !toE || tooFar;
+      if (tooFar) missing.push(b.textContent.trim());
       b.setAttribute("aria-pressed", String(!b.disabled && b.dataset.period === period));
     }
     el("shortcut-note").hidden = !missing.length;
@@ -287,9 +301,12 @@
   }
   function openPicker(which) {
     if (picker === which) { closePicker(); return; }
+    // Nothing to pick from before two snapshots are saved and a comparison is set up.
+    const current = which === "from" ? fromE : toE;
+    if (!canCompare() || !current) return;
     pickerOpener = el(which === "from" ? "from-btn" : "to-btn");
     picker = which;
-    viewMonth = (which === "from" ? fromE : toE).date.slice(0, 7);
+    viewMonth = current.date.slice(0, 7);
     renderControls();
     renderPicker();
     el("calendar-title").focus();
@@ -316,6 +333,10 @@
     const all = entries.filter(comparable);
     const pts = fromE && toE ? all.filter(e => e.date >= fromE.date && e.date <= toE.date) : all;
     const filter = filters();
+    // Set at once, not after the snapshots load: loadComparison() may put focus
+    // back on one of these buttons, and needs to know whether it can still be used.
+    el("step-earlier").disabled = !fromE || !all.some(e => e.date < fromE.date);
+    el("step-later").disabled = !fromE || !toE || !all.some(e => e.date > fromE.date && e.date < toE.date);
     el("trend-plot").setAttribute("aria-busy", "true");
     el("trend-plot").innerHTML = "<p>Loading filtered trend…</p>";
     el("trend-body").innerHTML = "";
@@ -336,8 +357,6 @@
     }
     el("trend-plot").removeAttribute("aria-busy");
     const value = e => measures.get(e).target.after;
-    el("step-earlier").disabled = !fromE || !all.some(e => e.date < fromE.date);
-    el("step-later").disabled = !fromE || !toE || !all.some(e => e.date > fromE.date && e.date < toE.date);
     if (!pts.length) {
       el("trend-plot").innerHTML = `<p class="trend-empty">No comparable snapshots yet. The trend starts with the first nightly refresh that records scan quality details.</p>`;
       el("trend-plot").setAttribute("aria-label", "Trend: no comparable snapshots yet");
@@ -493,8 +512,6 @@
     renderIssues();
     renderTrend();
     renderPicker();
-    if (focusSummary) { focusSummary = false; el("summary-heading").focus(); }
-    if (focusIssues) { focusIssues = false; el("issues-heading").focus(); }
   }
 
   function renderDepartments() {
@@ -546,7 +563,7 @@
     };
     el("sites-body").innerHTML = shown.length ? shown.map(row => {
       const t = metricRow(row, "target"), o = metricRow(row, "occurrences");
-      const safeURL = /^https?:\/\//i.test(row.site.url || "") ? row.site.url : "";
+      const safeURL = core.webAddress(row.site.url);
       return `<tr>
         <td><strong>${escape(row.site.site_name || row.site.url)}</strong>${ready(row.after) ? ' <span class="pill pill-ready">Ready for manual testing</span>' : ""}${safeURL ? `<a class="site-url" href="${escape(safeURL)}" target="_blank" rel="noopener">${escape(safeURL)}<span class="sr-only"> (opens in a new tab)</span></a>` : ""}</td>
         <td>${escape(row.department)}<span class="site-url">${escape(row.platform)}</span></td>
@@ -626,6 +643,9 @@
   // ------------------------------------------------------------ loading
   async function loadComparison() {
     const token = ++generation;
+    // Belongs to this comparison only: a later one, or a failed one, drops it.
+    const focusTarget = focusAfterLoad;
+    focusAfterLoad = null;
     ++trendGeneration;
     before = after = comparison = issues = null;
     el("report").hidden = true;
@@ -643,6 +663,11 @@
       applyURLFilters();
       el("load-status").textContent = "";
       render();
+      if (focusTarget) {
+        // The control that was used, when it is still there and usable; else the summary.
+        const wanted = typeof focusTarget === "function" ? focusTarget() : el(focusTarget);
+        (wanted && document.contains(wanted) && !wanted.disabled ? wanted : el("summary-heading")).focus();
+      }
     } catch (failure) {
       if (token === generation) { el("load-status").textContent = ""; error(failure.message); }
     }
@@ -668,6 +693,7 @@
     return entries.filter(e => e.date <= requested).at(-1) || null;
   }
   function choosePeriod(p) {
+    if (!canCompare() || !toE) return Promise.resolve();
     // A shortcut with no snapshot that far back is disabled; anything else that asks for it gets the full range.
     if (!periodStart(p)) p = "start";
     period = p;
@@ -785,6 +811,33 @@
 
   // ------------------------------------------------------------ start
   async function start() {
+    // The search first, so that it works however far the page gets. It offers
+    // only what can be done now: a period with a snapshot that far back, as
+    // the shortcut buttons, and the rest once a comparison is on the page.
+    SiteSearch.init({
+      sites: () => (comparison ? comparison.rows : []).map(row => {
+        const s = row.after || row.before, t = row.after?.eligible ? row.after.target_percentage : null;
+        return {
+          label: s.site_name || s.url, sub: [s.url, row.platform, row.department, ready(row.after) ? "Ready for manual testing" : ""].filter(Boolean).join(" · "),
+          pill: t === null ? "No score" : pct(t), pillClass: t === null ? "pill-flat" : t >= 95 ? "pill-good" : "pill-bad",
+          search: `${s.site_name || ""} ${s.url || ""}`.toLowerCase(),
+          run: () => { search = s.site_name || s.url; siteFilter = "all"; render(); setTab("sites"); el("sites-heading").focus(); },
+        };
+      }).sort((a, b) => a.label.localeCompare(b.label)),
+      actions: () => [
+        ...(canCompare() && toE ? [["week", "Compare with last week"], ["month", "Compare with last month"]]
+          .filter(([p]) => periodStart(p)).map(([p, label]) => ({ label, run: () => choosePeriod(p) })) : []),
+        ...(comparison ? [
+          { label: "Show departments", run: () => setTab("departments", true) },
+          { label: "Show changes by issue", run: () => setTab("issues", true) },
+          { label: "Show sites that slipped", run: () => { siteFilter = "slipped"; render(); setTab("sites", true); } },
+          { label: "Show sites that became ready for manual testing", run: () => { siteFilter = "up"; render(); setTab("sites", true); } },
+          { label: "Share or export this comparison", run: openExport },
+          { label: "Clear search and filters", run: () => { platforms.clear(); tags.clear(); department = ""; search = ""; siteFilter = "all"; render(); } },
+        ] : []),
+        { label: "Go to the live snapshot", run: () => { location.href = "data.html"; } },
+      ],
+    });
     try {
       const [index, departments, status] = await Promise.all([client.load("history/index"), client.load("departments"), client.load("refresh-status")]);
       if (index.schema_version !== 1) throw new Error("Unsupported history schema.");
@@ -800,28 +853,12 @@
         el("refresh-meta").append(link);
       }
       setTab(location.hash.slice(1));
-      SiteSearch.init({
-        sites: () => (comparison ? comparison.rows : []).map(row => {
-          const s = row.after || row.before, t = row.after?.eligible ? row.after.target_percentage : null;
-          return {
-            label: s.site_name || s.url, sub: [s.url, row.platform, row.department, ready(row.after) ? "Ready for manual testing" : ""].filter(Boolean).join(" · "),
-            pill: t === null ? "No score" : pct(t), pillClass: t === null ? "pill-flat" : t >= 95 ? "pill-good" : "pill-bad",
-            search: `${s.site_name || ""} ${s.url || ""}`.toLowerCase(),
-            run: () => { search = s.site_name || s.url; siteFilter = "all"; render(); setTab("sites"); el("sites-heading").focus(); },
-          };
-        }).sort((a, b) => a.label.localeCompare(b.label)),
-        actions: () => [
-          { label: "Compare with last week", run: () => choosePeriod("week") },
-          { label: "Compare with last month", run: () => choosePeriod("month") },
-          { label: "Show departments", run: () => setTab("departments", true) },
-          { label: "Show changes by issue", run: () => setTab("issues", true) },
-          { label: "Show sites that slipped", run: () => { siteFilter = "slipped"; render(); setTab("sites", true); } },
-          { label: "Show sites that became ready for manual testing", run: () => { siteFilter = "up"; render(); setTab("sites", true); } },
-          { label: "Share or export this comparison", run: openExport },
-          { label: "Clear search and filters", run: () => { platforms.clear(); tags.clear(); department = ""; search = ""; siteFilter = "all"; render(); } },
-          { label: "Go to the live snapshot", run: () => { location.href = "data.html"; } },
-        ],
-      });
+      if (!canCompare()) {
+        // The dates, shortcuts and filters stay hidden: there is nothing to choose yet.
+        el("load-status").textContent = `Only one snapshot has been saved so far, on ${longDate(toE.date)}. Progress over time needs two: the next nightly refresh saves the second.`;
+        return;
+      }
+      el("compare").hidden = false;
       await choosePeriod("month");
     } catch (failure) {
       el("load-status").textContent = "";
@@ -867,21 +904,31 @@
       const item = el("active-filters")._items[Number(b.dataset.index)];
       if (item) { item[1](); render(); el("search").focus(); }
     });
-    const clearAll = () => { platforms.clear(); tags.clear(); department = ""; search = ""; siteFilter = "all"; render(); };
-    el("clear-filters").addEventListener("click", clearAll);
+    // Both "Clear filters" buttons disappear once the filters are cleared, so
+    // focus moves on: to the search box from the row of active filters, to the
+    // heading of the refilled table from the table's own button.
+    const clearAll = focusId => {
+      platforms.clear(); tags.clear(); department = ""; search = ""; siteFilter = "all";
+      render();
+      if (focusId) el(focusId).focus();
+    };
+    el("clear-filters").addEventListener("click", () => clearAll("search"));
     document.querySelector(".site-subnav__inner").addEventListener("click", e => { const b = e.target.closest(".tab[data-tab]"); if (b) setTab(b.dataset.tab); });
     window.addEventListener("hashchange", () => setTab(location.hash.slice(1)));
     el("not-comparable").addEventListener("click", e => {
       if (e.target.closest("#choose-other-start")) { openPicker("from"); return; }
       if (!e.target.closest("#use-first-comparable")) return;
-      fromE = entries.find(comparable); period = "custom"; focusSummary = true;
+      fromE = entries.find(comparable); period = "custom"; focusAfterLoad = "summary-heading";
       el("date-note").textContent = `Now comparing from ${longDate(fromE.date)}, the first snapshot that can be compared.`;
       loadComparison();
     });
     el("trend-body").addEventListener("click", e => {
       const b = e.target.closest("button[data-start-index]");
       if (!b) return;
-      fromE = entries[Number(b.dataset.startIndex)]; period = "custom"; el("date-note").textContent = ""; loadComparison();
+      // The row's button goes with the redraw; the summary says what the new comparison shows.
+      fromE = entries[Number(b.dataset.startIndex)]; period = "custom"; el("date-note").textContent = "";
+      focusAfterLoad = "summary-heading";
+      loadComparison();
     });
     el("trend-plot").addEventListener("click", e => {
       const b = e.target.closest("[data-index]");
@@ -890,13 +937,16 @@
       if (!comparable(entry) || entry.date >= toE.date) return;
       fromE = entry; period = "custom"; el("date-note").textContent = ""; loadComparison();
     });
+    // Focus stays on the step button, so that it can be pressed again; at the
+    // end of the range, where it is disabled, it moves to the other one.
+    const afterStep = id => () => [el(id), el("step-earlier"), el("step-later")].find(b => !b.disabled) || null;
     el("step-earlier").addEventListener("click", () => {
       const options = entries.filter(x => comparable(x) && x.date < fromE.date);
-      if (options.length) { fromE = options.at(-1); period = "custom"; loadComparison(); }
+      if (options.length) { fromE = options.at(-1); period = "custom"; focusAfterLoad = afterStep("step-earlier"); loadComparison(); }
     });
     el("step-later").addEventListener("click", () => {
       const next = entries.find(x => comparable(x) && x.date > fromE.date && x.date < toE.date);
-      if (next) { fromE = next; period = "custom"; loadComparison(); }
+      if (next) { fromE = next; period = "custom"; focusAfterLoad = afterStep("step-later"); loadComparison(); }
     });
     el("toggle-trend-table").addEventListener("click", () => {
       const wrap = el("trend-table-wrap"), open = wrap.hidden;
@@ -906,10 +956,19 @@
     });
     document.addEventListener("click", e => {
       const f = e.target.closest("[data-site-filter]");
-      if (f) { siteFilter = f.dataset.siteFilter; showAllSites = false; render(); if (tab !== "sites") { setTab("sites"); el("sites-heading").focus(); } return; }
+      if (f) {
+        // A chip of the Sites tab is drawn again: focus goes to the chip that
+        // now stands in its place. Any other way in leads to the table's heading.
+        const chip = !!f.closest("#site-filters");
+        siteFilter = f.dataset.siteFilter; showAllSites = false; render();
+        if (tab !== "sites") setTab("sites");
+        const again = chip && el("site-filters").querySelector(`[data-site-filter="${CSS.escape(siteFilter)}"]`);
+        (again || el("sites-heading")).focus();
+        return;
+      }
       const d = e.target.closest("[data-department]");
       if (d) { department = d.dataset.department; siteFilter = "all"; render(); setTab("sites"); el("sites-heading").focus(); return; }
-      if (e.target.closest("#clear-from-table")) clearAll();
+      if (e.target.closest("#clear-from-table")) clearAll("sites-heading");
       // "How these numbers work" opens the glossary, where the caveats live.
       if (e.target.closest("[data-open-glossary]")) {
         const glossary = document.querySelector("details.glossary");
@@ -923,7 +982,12 @@
       sort = header.dataset.sort;
       if (comparison) renderSites();
     }));
-    el("sites-show-all").addEventListener("click", () => { showAllSites = true; renderSites(); });
+    el("sites-show-all").addEventListener("click", () => {
+      showAllSites = true;
+      renderSites();
+      // The button is gone: focus goes to the first site it brought into view.
+      focusRow(el("sites-body").rows[100]);
+    });
     document.querySelectorAll("th[data-issue-sort]").forEach(header => header.querySelector("button").addEventListener("click", () => {
       issueDirection = issueSort === header.dataset.issueSort ? -issueDirection : 1;
       issueSort = header.dataset.issueSort;
@@ -938,7 +1002,7 @@
     });
     el("issues-unavailable").addEventListener("click", e => {
       if (!e.target.closest("#issues-use-first")) return;
-      fromE = entries.find(x => x.rule_counts); period = "custom"; focusIssues = true;
+      fromE = entries.find(x => x.rule_counts); period = "custom"; focusAfterLoad = "issues-heading";
       el("date-note").textContent = `Now comparing from ${longDate(fromE.date)}, the first snapshot with counts for each issue.`;
       loadComparison();
     });

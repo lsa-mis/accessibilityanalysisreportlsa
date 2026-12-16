@@ -85,11 +85,21 @@ function standIn() {
   return { document, Element };
 }
 
+// The ids of the elements that a page's markup starts hidden.
+function hiddenInMarkup(markup) {
+  const html = fs.readFileSync(path.join(ROOT, markup), "utf8");
+  return [...html.matchAll(/<[a-z][\w-]*\b[^>]*>/g)].map(([tag]) => tag)
+    .filter(tag => /\shidden(?=[\s>=/])/.test(tag) && /\sid="([^"]+)"/.test(tag))
+    .map(tag => tag.match(/\sid="([^"]+)"/)[1]);
+}
+
 // A page with the given scripts (paths from the repository root) loaded in
 // order. `globals` adds or replaces names in the page, such as stand-ins for
-// the modules a test leaves out.
-function openPage(scripts, globals = {}) {
+// the modules a test leaves out. `markup`, the page's HTML file, says which
+// elements start hidden.
+function openPage(scripts, globals = {}, { markup } = {}) {
   const { document, Element } = standIn();
+  if (markup) for (const id of hiddenInMarkup(markup)) document.getElementById(id).hidden = true;
   const context = {
     document, HTMLElement: Element, console, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams, URL,
     navigator: { platform: "Linux x86_64", userAgent: "Node", clipboard: { writeText: async () => {} } },

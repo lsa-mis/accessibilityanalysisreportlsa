@@ -24,3 +24,16 @@ test("the search hands focus back to where it was opened from before it runs an 
   // A panel the action opens returns focus to what was focused when it opened.
   assert.deepEqual(focusAtRun, [page.opener]);
 });
+
+test("the search opens on top of a side panel opened since it was built", () => {
+  const page = searchPage([]);
+  page.context.SiteSearch.open();
+  page.press("Escape");
+  const overlay = page.document.body.children.find(child => child.className.includes("overlay--center"));
+  // A side panel opens: it is added to the end of the page, over everything before it.
+  const panel = page.document.createElement("div");
+  page.document.body.appendChild(panel);
+  page.context.SiteSearch.open();
+  assert.equal(overlay.hidden, false);
+  assert.equal(page.document.body.lastElementChild, overlay, "drawn above the panel, which shares its z-index");
+});

@@ -108,3 +108,26 @@ test("page and PDF totals cover the sites that have them, and are unknown, not z
   assert.equal(page.$("ready-pages").textContent, "—", "the ready sites' pages: unknown, not 0");
   assert.equal(page.$("filter-status").textContent.startsWith("1 site shown"), true, "one site, not 1 sites");
 });
+
+test("a site's address becomes a link in its panel only when it is a web address", () => {
+  const panels = [];
+  const page = openPage(["progress-core.js", "problems-core.js", "siteimprove-links.js", "rule-guidance.js", "dashboard.js"], {
+    ProgressClient: { start() {}, load: async () => { throw new Error("no data in these tests"); } },
+    SiteSearch: { init() {} },
+    SitePanel: { open: options => panels.push(options), close() {} },
+  });
+  page.run(`state.sites = decorate(${JSON.stringify([site(1), site(2, { url: "javascript:alert(1)" }), site(3, { url: " https://example.edu/three/ " })])});`);
+  const head = id => {
+    page.run(`openSite(${id})`);
+    const into = page.document.createElement("div");
+    panels.at(-1).build(page.document.createElement("div"), into);
+    return into.children;
+  };
+  const [link] = head(1);
+  assert.deepEqual([link.localName, link.href], ["a", "https://example.edu/1/"]);
+  const [text] = head(2);
+  assert.equal(text.localName, "span", "an export-only row's text is shown, never linked");
+  assert.equal(text.textContent, "javascript:alert(1)");
+  assert.equal(text.href, undefined);
+  assert.equal(head(3)[0].href, "https://example.edu/three/", "trimmed");
+});

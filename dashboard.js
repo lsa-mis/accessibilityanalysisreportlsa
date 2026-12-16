@@ -709,7 +709,13 @@ function renderProblems(rows, filtered, allRows = rows) {
     ]);
   });
   const more = $("problem-show-all");
-  if (more) more.addEventListener("click", () => { state.problemShowAll = true; renderAll(); });
+  if (more) more.addEventListener("click", () => {
+    state.problemShowAll = true;
+    renderAll();
+    // The button is gone: focus goes to the first site it brought into view
+    // (the ninth row of the site list; the table above it is not a list of sites).
+    focusRow([...$("problem-detail").querySelectorAll("tbody tr")].filter(row => row.querySelector("[data-site]"))[8]);
+  });
 }
 
 // ---------------------------------------------------------------- ready tab
@@ -906,11 +912,19 @@ function openSite(id) {
     title: siteLabel(s),
     closeLabel: "Close site details",
     build(body, head) {
-      if (s.url) {
+      // Only a web address becomes a link. Anything else (an export-only row
+      // can hold any text) is shown as it is, so it can still be read.
+      const address = ProgressCore.webAddress(s.url);
+      if (address) {
         const a = document.createElement("a");
-        a.href = s.url; a.target = "_blank"; a.rel = "noopener"; a.className = "site-url";
-        a.textContent = s.url + " (opens in a new tab)";
+        a.href = address; a.target = "_blank"; a.rel = "noopener"; a.className = "site-url";
+        a.textContent = address + " (opens in a new tab)";
         head.appendChild(a);
+      } else if (s.url) {
+        const text = document.createElement("span");
+        text.className = "site-url";
+        text.textContent = s.url;
+        head.appendChild(text);
       }
       // Opens Siteimprove with the same issue types as the Issue type filter
       // (none chosen: the site target, Level A, AA and ARIA, which is also the default).
@@ -958,6 +972,14 @@ function openSite(id) {
 }
 
 // ---------------------------------------------------------------- render
+// Moves keyboard focus to a table row, for "Show all", whose button is gone
+// once it has been used. Rows are not focusable otherwise.
+function focusRow(row) {
+  if (!row) return;
+  row.tabIndex = -1;
+  row.focus();
+}
+
 // A redraw writes most of the page again, and a button that is replaced takes
 // keyboard focus with it. keepFocus() notes the focused control before a
 // redraw; the function it returns puts focus on the control that now stands
@@ -1156,7 +1178,12 @@ function wire() {
     state.allColumns = b.dataset.cols === "all";
     renderAll();
   });
-  $("show-all-rows").addEventListener("click", () => { state.showAllRows = true; renderAll(); });
+  $("show-all-rows").addEventListener("click", () => {
+    state.showAllRows = true;
+    renderAll();
+    // The button is now hidden: focus goes to the first site it brought into view.
+    focusRow($("sites-body").rows[100]);
+  });
   $("export-csv").addEventListener("click", exportCSV);
   $("export-ready").addEventListener("click", exportReadyCSV);
   $("export-missing").addEventListener("click", exportMissingCSV);

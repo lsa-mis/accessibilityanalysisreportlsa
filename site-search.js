@@ -106,6 +106,9 @@
     if (!config) return;
     if (!overlay) build();
     opener = document.activeElement;
+    // Last in the page, so that it opens on top of a side panel opened since
+    // it was built: overlays share one z-index, and the later one is drawn above.
+    if (overlay !== document.body.lastElementChild) document.body.appendChild(overlay);
     overlay.hidden = false;
     input.value = "";
     index = 0;

@@ -197,12 +197,24 @@
     const requested = d.toISOString().slice(0, 10);
     return daily(entries).filter(e => e.date <= requested).at(-1) || null;
   }
+  // A site's address when the pages may link to it: an http or https address,
+  // trimmed. "" for anything else, such as javascript: or data: in a row of
+  // the site export, which the pages then show as text and never as a link.
+  function webAddress(url) {
+    const text = String(url ?? "").trim();
+    try {
+      const { protocol } = new URL(text);
+      return protocol === "http:" || protocol === "https:" ? text : "";
+    } catch (_) {
+      return "";
+    }
+  }
   function csvCell(value) {
     let text = String(value ?? "");
     if (typeof value === "string" && /^[\s]*[=+\-@]/.test(text)) text = "'" + text;
     return `"${text.replace(/"/g, '""')}"`;
   }
-  const api = { numeric, sumKnown, labels, wordpress, visible, reliable, platform, readyThreshold, ready, READY_THRESHOLDS, department, compare, compareDates, issueChanges, daily, since, TRACKING_START, baseline, csvCell, pair };
+  const api = { numeric, sumKnown, labels, wordpress, visible, reliable, platform, readyThreshold, ready, READY_THRESHOLDS, department, compare, compareDates, issueChanges, daily, since, TRACKING_START, baseline, csvCell, webAddress, pair };
   root.ProgressCore = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);
