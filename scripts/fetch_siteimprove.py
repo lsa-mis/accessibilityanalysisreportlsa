@@ -796,6 +796,18 @@ def contrast_points_from_target(target: dict[str, Any] | None, other_points: flo
     return None
 
 
+def normalize_rule_ids(issues: list[dict[str, Any]] | None) -> None:
+    """Store each failing check's ID as rule_id_or_none() reads it: a whole
+    number, or None when it can't be read. The points and the rule rollup then
+    match an ID sent as text ("2") with its number, and the rollup leaves out a
+    check it can't identify instead of failing on its ID (a list, say) after
+    the site's own worker is done. Rows that are not objects are left for
+    aggregate_site_issues() to refuse."""
+    for issue in issues or []:
+        if isinstance(issue, dict):
+            issue["rule_id"] = rule_id_or_none(issue.get("rule_id"))
+
+
 def add_points(issues: list[dict[str, Any]] | None, passed: dict[int, int] | None,
                target: dict[str, Any] | None = None) -> None:
     """Record points_you_can_gain on each confirmed issue: its points toward the
@@ -803,17 +815,21 @@ def add_points(issues: list[dict[str, Any]] | None, passed: dict[int, int] | Non
     the target gap), None for every other check and whenever the counts, or
     the check's ID, are unknown."""
     other = 0.0
+    unreadable = False  # a target check whose ID can't be read, so whose points are unknown
     for issue in issues or []:
         rule_id = rule_id_or_none(issue.get("rule_id"))
         in_target = normalize_level(issue.get("conformance")) in TARGET_LEVELS
         # A check whose ID can't be read can't be matched with its passed count.
         known = passed is not None and rule_id is not None
+        unreadable = unreadable or (in_target and rule_id is None)
         raw = _raw_points(rule_id, issue.get("conformance"), issue.get("occurrences"),
                           passed.get(rule_id, 0) if known else None) if in_target else None
         issue["points_you_can_gain"] = None if raw is None else round(raw, 2)
         other += raw or 0.0
     contrast = [issue for issue in issues or [] if rule_id_or_none(issue.get("rule_id")) == CONTRAST_AA_RULE]
-    if contrast and passed is not None:
+    # Contrast gets what is left of the target gap after the other target checks'
+    # points. With one of those unknown, the leftover would hold its points too.
+    if contrast and passed is not None and not unreadable:
         points = contrast_points_from_target(target, other)
         for issue in contrast:
             issue["points_you_can_gain"] = points
@@ -1083,6 +1099,7 @@ def main() -> None:
         site_id = site["id"]
         target = fetch_site_target(session, site_id)
         issues = fetch_site_issues(session, site_id)
+        normalize_rule_ids(issues)
         # Added up here, in the site's own worker: a malformed row fails this
         # site, which the log then names (! skipping site ...).
         rollup = aggregate_site_issues(issues or [])

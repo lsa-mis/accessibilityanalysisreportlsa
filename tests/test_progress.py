@@ -655,6 +655,34 @@ class FetchTests(unittest.TestCase):
         self.assertEqual([issue["points_you_can_gain"] for issue in unusable], [None, None])
 
 
+    def test_a_failing_check_whose_id_cannot_be_read_is_left_out_of_the_check_lists(self):
+        rows = [{"rule_id": [2], "conformance": "aa", "occurrences": 4, "pages": 2, "help": {"title": "Unreadable"}},
+                {"rule_id": "9", "conformance": "a", "occurrences": 3, "pages": 1, "help": {"title": "Rule 9"}}]
+        with tempfile.TemporaryDirectory() as temporary:
+            self.run_collection(temporary, **self.healthy(fetch_site_issues=rows, fetch_site_passed={9: 100}))
+            site = json.loads((Path(temporary) / "sites.json").read_text())["sites"][0]
+            rules = json.loads((Path(temporary) / "rules.json").read_text())["rules"]
+        self.assertEqual((site["issues"], site["issue_types"]), (7, 2), "the site's totals still count it")
+        self.assertEqual([rule["rule_id"] for rule in rules], [9], "an ID sent as text is stored as its number")
+        self.assertEqual(rules[0]["sites"][0][:3], [1, 3, 1])
+        self.assertIsNotNone(rules[0]["sites"][0][3], "the readable check keeps its points")
+
+    def test_contrast_points_stay_unknown_beside_a_check_whose_id_cannot_be_read(self):
+        # Rule 2's points (1.198) would leave -0.2 of this target gap: not one check's worth,
+        # so contrast stays unknown. Read as 0, an unreadable ID would hand contrast all 1.0.
+        target = {"accessibility_dci_score": 80, "accessibility_dci_target_score": 81.0}
+        passed = {2: 10424, 69: 363828}
+        for rule_id in (2, [2], "", "two"):
+            with self.subTest(rule_id=rule_id):
+                issues = [{"rule_id": rule_id, "conformance": "a", "occurrences": 1212}, {"rule_id": 69, "conformance": "aa", "occurrences": 164}]
+                fetch.add_points(issues, passed, target)
+                self.assertIsNone(issues[1]["points_you_can_gain"])
+        # With a readable check whose points leave one check's worth, contrast still gets it.
+        issues = [{"rule_id": 2, "conformance": "a", "occurrences": 1212}, {"rule_id": 69, "conformance": "aa", "occurrences": 164}]
+        fetch.add_points(issues, passed, {"accessibility_dci_score": 80, "accessibility_dci_target_score": 81.72})
+        self.assertEqual(issues[1]["points_you_can_gain"], 0.52)
+
+
 class PublicationTests(unittest.TestCase):
     def test_encrypted_history_and_shared_salt(self):
         with tempfile.TemporaryDirectory() as temporary:
