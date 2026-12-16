@@ -360,6 +360,8 @@ class FetchTests(unittest.TestCase):
             "page 2 of 2 came back empty": [page("ab", total_pages=2), page("", total_pages=2)],
             "page 3 of 3 came back empty": [page("ab", 5, 3), page("cd", 5, 3), page("", 5, 3)],
             "4 items received, total_items is 5": [page("ab", 5, 2), page("cd", 5, 2)],
+            # Items in a list that says it has no pages, whatever its item count says.
+            "page 1 has items, total_pages is 0": [page("a", 1, 0)],
             "3 items received, total_items is 2": [page("ab", 2, 2), page("c", 2, 2)],
             "1 items received, total_items is 9": [page("a", 9, 1)],
             "page 1 gave total_pages 3 and total_items 5, page 2 gave 2 and 4": [page("ab", 5, 3), page("cd", 4, 2)],
@@ -371,6 +373,8 @@ class FetchTests(unittest.TestCase):
                     self.read_list(*pages, *pages)
                 self.assertEqual(raised.exception.asked, [*range(1, len(pages) + 1)] * fetch.LIST_READS,
                                  "read again from the first page before giving up")
+        with self.assertRaisesRegex(fetch.ListDidNotAddUp, re.escape("/sites did not add up: page 1 has items, total_pages is 0")):
+            self.read_list(page("a", total_pages=0), page("a", total_pages=0))
         for value in (-1, 1.5, True, "several"):
             for key in ("total_items", "total_pages"):
                 with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, f"{key} is ") as raised:
@@ -620,7 +624,11 @@ class FetchTests(unittest.TestCase):
                          "what a dropped row would publish")
         unreadable = ({"rule_id": 2, "occurrences": None}, {"rule_id": 2}, {"occurrences": 4}, {"rule_id": 2, "occurrences": -1},
                       {"rule_id": 2, "occurrences": 1.5}, {"rule_id": 2, "occurrences": True},
-                      {"rule_id": 2, "occurrences": "many"}, "not a row")
+                      {"rule_id": 2, "occurrences": "many"}, "not a row",
+                      # A check ID no failing check can have, or that cannot be a key at all.
+                      {"rule_id": "", "occurrences": 4}, {"rule_id": "two", "occurrences": 4}, {"rule_id": True, "occurrences": 4},
+                      {"rule_id": -2, "occurrences": 4}, {"rule_id": 2.5, "occurrences": 4},
+                      {"rule_id": [2], "occurrences": 4}, {"rule_id": {"id": 2}, "occurrences": 4})
         for row in unreadable:
             log = io.StringIO()
             with self.subTest(row=row), redirect_stderr(log), \
@@ -630,6 +638,21 @@ class FetchTests(unittest.TestCase):
                 self.assertIn("no points for site 7", log.getvalue())
                 fetch.add_points(issues, passed)
                 self.assertIsNone(issues[0]["points_you_can_gain"])
+
+
+    def test_check_ids_are_matched_as_whole_numbers(self):
+        # The same checks with their IDs sent as text: matched, and given the points
+        # they get with numbers (the figures of test_contrast_points_come_from_the_target_gap).
+        with patch.object(fetch, "paginate", return_value=[{"rule_id": "2", "occurrences": 10424}, {"rule_id": 69, "occurrences": 363828}]):
+            passed = fetch.fetch_site_passed(None, 1)
+        self.assertEqual(passed, {2: 10424, 69: 363828})
+        issues = [{"rule_id": "2", "conformance": "a", "occurrences": 1212}, {"rule_id": "69", "conformance": "aa", "occurrences": 164}]
+        fetch.add_points(issues, passed, {"accessibility_dci_score": 80, "accessibility_dci_target_score": 81.72})
+        self.assertEqual([issue["points_you_can_gain"] for issue in issues], [1.2, 0.52])
+        # A failing check whose ID can't be read gets no points, and doesn't stop the site.
+        unusable = [{"rule_id": [2], "conformance": "a", "occurrences": 1212}, {"rule_id": "", "conformance": "a", "occurrences": 5}]
+        fetch.add_points(unusable, {2: 10424})
+        self.assertEqual([issue["points_you_can_gain"] for issue in unusable], [None, None])
 
 
 class PublicationTests(unittest.TestCase):

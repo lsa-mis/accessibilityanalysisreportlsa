@@ -413,6 +413,10 @@ def _read_list(session: requests.Session, path: str, params: dict[str, Any]) -> 
                 f"total_items {stated[1]}, page {page} gave {totals[0]} and {totals[1]}")
         items.extend(batch)
         total_pages, total_items = stated
+        if batch and total_pages is not None and page > total_pages:
+            # Items on a page the list says it does not have (total_pages 0).
+            raise ListDidNotAddUp(
+                f"Siteimprove list {path} did not add up: page {page} has items, total_pages is {total_pages}")
         if total_pages is not None:
             last = page >= total_pages
         elif total_items is not None:
@@ -444,11 +448,12 @@ def paginate(session: requests.Session, path: str, params: dict[str, Any] | None
     pages and items the whole list has. A list cut short would be published
     as if it were whole: a portfolio missing sites, a site missing issues. So
     the pages are checked against what they state. A page with no items
-    (other than the single page of an empty list), totals that change from
-    page to page, and a final count that differs from total_items all raise
-    ListDidNotAddUp, after the list has been read LIST_READS times, since a
-    crawl that finishes part-way through a read changes a list too. A page
-    that states no totals is taken as the whole list only when it is not full."""
+    (other than the single page of an empty list), items on a page beyond
+    total_pages, totals that change from page to page, and a final count that
+    differs from total_items all raise ListDidNotAddUp, after the list has
+    been read LIST_READS times, since a crawl that finishes part-way through a
+    read changes a list too. A page that states no totals is taken as the
+    whole list only when it is not full."""
     params = dict(params or {})
     params.setdefault("page_size", PAGE_SIZE)
     for read in range(1, LIST_READS + 1):
@@ -496,9 +501,10 @@ def fetch_site_passed(session: requests.Session, site_id: int) -> dict[int, int]
     you can gain". Best effort: any failure returns None, so that site's points
     are left out (never guessed) and the collection carries on.
 
-    A row without a check or without a usable count is a failure too. Dropping
-    the row would leave its check out of the result, add_points would read
-    that as "never passed", and the check would be given its full weight."""
+    A row without a usable check ID or count is a failure too. Dropping the
+    row, or keeping it under an ID no failing check has, would leave its check
+    out of the result, add_points would read that as "never passed", and the
+    check would be given its full weight."""
     try:
         items = paginate(session, f"/sites/{site_id}/a11y/issue_kinds/passed/issues")
     except (requests.RequestException, ValueError) as exc:
@@ -506,10 +512,10 @@ def fetch_site_passed(session: requests.Session, site_id: int) -> dict[int, int]
         return None
     passed: dict[int, int] = {}
     for item in items:
-        rule_id = item.get("rule_id") if isinstance(item, dict) else None
+        rule_id = rule_id_or_none(item.get("rule_id")) if isinstance(item, dict) else None
         occurrences = count_or_none(item.get("occurrences")) if isinstance(item, dict) else None
         if rule_id is None or occurrences is None:
-            print(f"  passed checks unreadable (a row without a check or a count); no points for site {site_id}",
+            print(f"  passed checks unreadable (a row without a usable check ID or count); no points for site {site_id}",
                   file=sys.stderr)
             return None
         passed[rule_id] = passed.get(rule_id, 0) + occurrences
@@ -715,6 +721,14 @@ def coerce_int(value: Any) -> int | None:
         return None
 
 
+def rule_id_or_none(value: Any) -> int | None:
+    """A check's (rule's) ID as the API sends it, a whole number of 0 or more,
+    for use as a key. None for anything else (missing, empty, true or false,
+    text that is not a number, a list): such an ID matches no failing check's,
+    and a list cannot be a key at all."""
+    return count_or_none(value)
+
+
 def count_or_none(value: Any) -> int | None:
     """A count as the API should send one: a whole number, 0 or more. None for
     anything else (missing, negative, true or false, a fraction, text that is
@@ -786,17 +800,19 @@ def add_points(issues: list[dict[str, Any]] | None, passed: dict[int, int] | Non
                target: dict[str, Any] | None = None) -> None:
     """Record points_you_can_gain on each confirmed issue: its points toward the
     site target score for Level A, AA and ARIA checks (AA colour contrast from
-    the target gap), None for every other check and whenever the counts are
-    unknown."""
+    the target gap), None for every other check and whenever the counts, or
+    the check's ID, are unknown."""
     other = 0.0
     for issue in issues or []:
-        rule_id = issue.get("rule_id")
+        rule_id = rule_id_or_none(issue.get("rule_id"))
         in_target = normalize_level(issue.get("conformance")) in TARGET_LEVELS
+        # A check whose ID can't be read can't be matched with its passed count.
+        known = passed is not None and rule_id is not None
         raw = _raw_points(rule_id, issue.get("conformance"), issue.get("occurrences"),
-                          None if passed is None else passed.get(rule_id, 0)) if in_target else None
+                          passed.get(rule_id, 0) if known else None) if in_target else None
         issue["points_you_can_gain"] = None if raw is None else round(raw, 2)
         other += raw or 0.0
-    contrast = [issue for issue in issues or [] if issue.get("rule_id") == CONTRAST_AA_RULE]
+    contrast = [issue for issue in issues or [] if rule_id_or_none(issue.get("rule_id")) == CONTRAST_AA_RULE]
     if contrast and passed is not None:
         points = contrast_points_from_target(target, other)
         for issue in contrast:
