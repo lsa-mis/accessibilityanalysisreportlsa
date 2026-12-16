@@ -121,11 +121,55 @@ class PrepareTests(unittest.TestCase):
                 by_id, by_url, _ = fetch.load_site_tag_csv(path)
                 overlay_by_id = tag_overlay.load_csv_tags(path.as_uri())[0]
             inventory = fetch.load_inventory_rows(path)
-        self.assertEqual(by_id, {11: ["LSA", "AEM"]})
-        self.assertEqual(by_url, {"https://example.umich.edu/a": ["LSA", "AEM"]})
-        self.assertEqual(overlay_by_id, by_id)
+        self.assertEqual(by_id, {11: ["LSA", "AEM"], 12: []}, "a site without tags is still a site the file knows")
+        self.assertEqual(by_url, {"https://example.umich.edu/a": ["LSA", "AEM"], "https://example.umich.edu/b": []})
+        # The Asana overlay reads the tagged rows only.
+        self.assertEqual(overlay_by_id, {11: ["LSA", "AEM"]})
         self.assertEqual([(row["site_id"], row["pages"], row["tags"]) for row in inventory],
                          [(11, 7, ["LSA", "AEM"]), (12, 0, [])])
+
+    def lookups(self, sites):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "site-tags.csv"
+            path.write_bytes(published(sites))
+            log = io.StringIO()
+            with redirect_stderr(log):
+                return fetch.load_site_tag_csv(path), log.getvalue()
+
+    def test_an_untagged_site_does_not_borrow_a_namesakes_tags(self):
+        # Two sites with one name; only the first has tags, and one of them
+        # ("Development" here) is a tag the pages hide sites by.
+        lookups, _ = self.lookups([site(21, "https://example.umich.edu/one/", ["LSA", "Development"], name="Field Station"),
+                                   site(22, "https://example.umich.edu/two/", [], name="Field Station"),
+                                   site(23, "https://example.umich.edu/three/", ["LSA", "WP"], name="Seed Library")])
+
+        def found(site_id, url, name):
+            return fetch.lookup_csv_tags({"id": site_id, "url": url, "site_name": name}, *lookups)
+        self.assertEqual(found(22, "https://example.umich.edu/two/", "Field Station"), [], "its own row says: no tags")
+        self.assertEqual(found(21, "https://example.umich.edu/one/", "Field Station"), ["LSA", "Development"])
+        # Not in the file by ID: the address still finds the right row, tagged or not.
+        self.assertEqual(found(92, "https://example.umich.edu/two/", "Field Station"), [])
+        self.assertEqual(found(91, "https://example.umich.edu/one", "Field Station"), ["LSA", "Development"])
+        # Not in the file by ID or address: a name two rows share does not say which site is meant.
+        self.assertEqual(found(93, "https://example.umich.edu/new/", "Field Station"), [])
+        self.assertEqual(found(94, "https://example.umich.edu/new/", "seed library"), ["LSA", "WP"], "a name one row has still matches")
+        self.assertEqual(found(95, "https://example.umich.edu/new/", "Arboretum"), [])
+
+    def test_rows_that_disagree_about_an_address_or_a_name_are_not_used(self):
+        same_tags = [site(31, "https://example.umich.edu/a/", ["LSA", "WP"], name="Twin"),
+                     site(32, "https://example.umich.edu/b/", ["WP", "LSA"], name="Twin")]
+        (_, by_url, by_name), log = self.lookups(same_tags)
+        self.assertEqual(by_name, {"twin": ["LSA", "WP"]}, "rows that agree are no problem")
+        self.assertNotIn("not used", log)
+        different = [site(41, "https://example.umich.edu/a/", ["LSA", "WP"], name="One"),
+                     site(42, "https://example.umich.edu/a/", ["LSA", "AEM"], name="Two"),
+                     site(43, "https://example.umich.edu/c/", [], name="Two")]
+        (by_id, by_url, by_name), log = self.lookups(different)
+        self.assertEqual(by_id, {41: ["LSA", "WP"], 42: ["LSA", "AEM"], 43: []}, "an ID is never shared")
+        self.assertEqual(by_url, {"https://example.umich.edu/c": []})
+        self.assertEqual(by_name, {"one": ["LSA", "WP"]})
+        self.assertIn("3 rows, 2 with tags; matched 3 by id, 1 by url, 1 by name "
+                      "(2 URL(s) or name(s) shared by rows with different tags are not used)", log)
 
 
 class SummaryTests(unittest.TestCase):

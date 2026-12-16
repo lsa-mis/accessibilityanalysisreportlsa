@@ -37,6 +37,7 @@ from site_urls import is_junk_url
 
 API_ROOT = os.environ.get("SITEIMPROVE_API_ROOT", "https://api.siteimprove.com/v2").rstrip("/")
 PAGE_SIZE = 100
+LIST_READS = 2  # a paged list that does not add up is read once more before the run gives up
 # Seconds to wait for each API response. Siteimprove can take over two
 # minutes to answer for very large sites, and 120s failed whole refreshes.
 REQUEST_TIMEOUT = int(os.environ.get("SITEIMPROVE_TIMEOUT", "300"))
@@ -155,7 +156,13 @@ def load_site_tag_csv(path: Path = SITE_TAG_CSV_PATH) -> tuple[
     Tag values are split on comma / pipe / semicolon, so the
     Siteimprove export's "LSA, AEM, Humanities" cells parse cleanly.
 
-    Returns (by_id, by_url, by_name). Empty dicts if the file is missing.
+    Returns (by_id, by_url, by_name), with an entry for every site in the
+    file. A site with no tags keeps an empty list: the file says it has none,
+    so a match on its ID or URL has to end the search there. Left out, that
+    site would fall through to the name lookup and take the tags of any other
+    site with the same name. A URL or a name that is on several rows with
+    different tags is left out of its lookup, because it does not say which
+    site is meant. Empty dicts if the file is missing.
     """
     if not path.exists():
         return {}, {}, {}
@@ -164,7 +171,14 @@ def load_site_tag_csv(path: Path = SITE_TAG_CSV_PATH) -> tuple[
     by_id: dict[int, list[str]] = {}
     by_url: dict[str, list[str]] = {}
     by_name: dict[str, list[str]] = {}
-    row_count = 0
+    unclear_urls: set[str] = set()
+    unclear_names: set[str] = set()
+    row_count = tagged = 0
+
+    def remember(lookup: dict[str, list[str]], unclear: set[str], key: str, tags: list[str]) -> None:
+        """One answer per URL or name. Rows that disagree leave none."""
+        if set(lookup.setdefault(key, tags)) != set(tags):
+            unclear.add(key)
     with path.open(newline="", encoding=encoding) as handle:
         reader = csv.DictReader(handle, delimiter=delimiter)
         # Guard against the WRONG Siteimprove export. The UI also offers a
@@ -186,8 +200,7 @@ def load_site_tag_csv(path: Path = SITE_TAG_CSV_PATH) -> tuple[
             row = {_norm_header(k): (v or "") for k, v in raw.items()}
             tags_field = row.get("tags") or row.get("labels") or ""
             tags = [t.strip() for t in TAG_SPLIT_RE.split(tags_field) if t.strip()]
-            if not tags:
-                continue
+            tagged += bool(tags)
             site_id_raw = row.get("site_id") or row.get("id")
             if site_id_raw:
                 try:
@@ -196,14 +209,20 @@ def load_site_tag_csv(path: Path = SITE_TAG_CSV_PATH) -> tuple[
                     pass
             url = (row.get("site_url") or row.get("url") or "").strip().rstrip("/")
             if url:
-                by_url[url] = tags
+                remember(by_url, unclear_urls, url, tags)
             name = (row.get("site_name") or row.get("name") or "").strip().lower()
             if name:
-                by_name[name] = tags
+                remember(by_name, unclear_names, name, tags)
+    for lookup, unclear in ((by_url, unclear_urls), (by_name, unclear_names)):
+        for key in unclear:
+            del lookup[key]
+    shared = len(unclear_urls) + len(unclear_names)
     print(
-        f"  loaded admin tags from CSV ({encoding}, "
+        f"  read the site export ({encoding}, "
         f"{'tab' if delimiter == chr(9) else 'comma'}-separated): "
-        f"{len(by_id)} by id, {len(by_url)} by url, {len(by_name)} by name",
+        f"{row_count} rows, {tagged} with tags; "
+        f"matched {len(by_id)} by id, {len(by_url)} by url, {len(by_name)} by name"
+        + (f" ({shared} URL(s) or name(s) shared by rows with different tags are not used)" if shared else ""),
         file=sys.stderr,
     )
     return by_id, by_url, by_name
@@ -225,8 +244,8 @@ def _norm_site_url(url: str | None) -> str:
 
 def load_inventory_rows(path: Path = SITE_TAG_CSV_PATH) -> list[dict[str, Any]]:
     """Parse the Siteimprove CSV export into full rows (id, name, url, tags).
-    Unlike load_site_tag_csv (tag lookups only), this keeps rows WITHOUT
-    tags too — the inventory is the authoritative list of which sites
+    load_site_tag_csv gives the tag lookups; this gives the rows themselves,
+    tagged or not — the inventory is the authoritative list of which sites
     exist, including ~100+ that the public API doesn't return."""
     if not path.exists():
         return []
@@ -307,7 +326,10 @@ def lookup_csv_tags(
     by_url: dict[str, list[str]],
     by_name: dict[str, list[str]],
 ) -> list[str]:
-    """Return admin-configured tag names for one site, matched by id then url then name."""
+    """Return admin-configured tag names for one site, matched by id then url then name.
+
+    The first lookup that knows the site answers, even when its answer is
+    "no tags": an untagged site must not go on to borrow a namesake's."""
     site_id = site.get("id")
     if site_id is not None and site_id in by_id:
         return by_id[site_id]
@@ -357,24 +379,83 @@ def get(session: requests.Session, url: str) -> dict[str, Any]:
     raise RuntimeError("unreachable")
 
 
-def paginate(session: requests.Session, path: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    params = dict(params or {})
-    params.setdefault("page_size", PAGE_SIZE)
+class ListDidNotAddUp(ValueError):
+    """A paged list whose pages and totals disagree. The list may only have
+    changed while it was being read, so it is worth one more read."""
+
+
+def _page_total(payload: dict[str, Any], key: str, path: str) -> int | None:
+    """total_pages or total_items as one page states it. None when it doesn't."""
+    if payload.get(key) is None:
+        return None
+    total = count_or_none(payload[key])
+    if total is None:
+        raise ValueError(f"Malformed Siteimprove page for {path}: {key} is {payload[key]!r}")
+    return total
+
+
+def _read_list(session: requests.Session, path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """One read of a paged list from its first page, checked as it goes."""
     items: list[dict[str, Any]] = []
+    stated: tuple[int | None, int | None] | None = None
     page = 1
     while True:
-        params["page"] = page
-        url = f"{API_ROOT}{path}?{urlencode(params)}"
-        payload = get(session, url)
-        if not isinstance(payload.get("items"), list):
+        payload = get(session, f"{API_ROOT}{path}?{urlencode({**params, 'page': page})}")
+        if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
             raise ValueError(f"Malformed Siteimprove page for {path}: expected items array")
         batch = payload["items"]
+        totals = (_page_total(payload, "total_pages", path), _page_total(payload, "total_items", path))
+        if stated is None:
+            stated = totals
+        elif totals != stated:
+            raise ListDidNotAddUp(
+                f"Siteimprove list {path} did not add up: page 1 gave total_pages {stated[0]} and "
+                f"total_items {stated[1]}, page {page} gave {totals[0]} and {totals[1]}")
         items.extend(batch)
-        total_pages = payload.get("total_pages") or 1
-        if page >= total_pages or not batch:
+        total_pages, total_items = stated
+        if total_pages is not None:
+            last = page >= total_pages
+        elif total_items is not None:
+            last = len(items) >= total_items
+        elif len(batch) < int(params["page_size"]):
+            last = True  # no totals at all: only a page that is not full can be the whole list
+        else:
+            raise ValueError(f"Malformed Siteimprove page for {path}: a full page without total_pages or total_items")
+        if last:
             break
+        if not batch:
+            raise ListDidNotAddUp(
+                f"Siteimprove list {path} did not add up: page {page} "
+                f"{f'of {total_pages} ' if total_pages is not None else ''}came back empty")
         page += 1
+    if total_items is not None and len(items) != total_items:
+        raise ListDidNotAddUp(
+            f"Siteimprove list {path} did not add up: {len(items)} items received, total_items is {total_items}")
     return items
+
+
+def paginate(session: requests.Session, path: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Every item of a paged Siteimprove list, or an error. Never part of one.
+
+    Siteimprove sends a list a page at a time, and each page states how many
+    pages and items the whole list has. A list cut short would be published
+    as if it were whole: a portfolio missing sites, a site missing issues. So
+    the pages are checked against what they state. A page with no items
+    before the last one, totals that change from page to page, and a final
+    count that differs from total_items all raise ListDidNotAddUp, after
+    the list has been read LIST_READS times, since a crawl that finishes
+    part-way through a read changes a list too. A page that states no totals
+    is taken as the whole list only when it is not full."""
+    params = dict(params or {})
+    params.setdefault("page_size", PAGE_SIZE)
+    for read in range(1, LIST_READS + 1):
+        try:
+            return _read_list(session, path, params)
+        except ListDidNotAddUp as problem:
+            if read == LIST_READS:
+                raise
+            print(f"  reading a list again: {problem}", file=sys.stderr)
+    raise RuntimeError("unreachable")
 
 
 def ping(session: requests.Session) -> None:
@@ -410,7 +491,11 @@ def fetch_site_issues(session: requests.Session, site_id: int) -> list[dict[str,
 def fetch_site_passed(session: requests.Session, site_id: int) -> dict[int, int] | None:
     """Passed occurrences per check (rule_id -> count), used only for "points
     you can gain". Best effort: any failure returns None, so that site's points
-    are left out (never guessed) and the collection carries on."""
+    are left out (never guessed) and the collection carries on.
+
+    A row without a check or without a usable count is a failure too. Dropping
+    the row would leave its check out of the result, add_points would read
+    that as "never passed", and the check would be given its full weight."""
     try:
         items = paginate(session, f"/sites/{site_id}/a11y/issue_kinds/passed/issues")
     except (requests.RequestException, ValueError) as exc:
@@ -418,9 +503,13 @@ def fetch_site_passed(session: requests.Session, site_id: int) -> dict[int, int]
         return None
     passed: dict[int, int] = {}
     for item in items:
-        rule_id, occurrences = item.get("rule_id"), coerce_int(item.get("occurrences"))
-        if rule_id is not None and occurrences is not None and occurrences >= 0:
-            passed[rule_id] = passed.get(rule_id, 0) + occurrences
+        rule_id = item.get("rule_id") if isinstance(item, dict) else None
+        occurrences = count_or_none(item.get("occurrences")) if isinstance(item, dict) else None
+        if rule_id is None or occurrences is None:
+            print(f"  passed checks unreadable (a row without a check or a count); no points for site {site_id}",
+                  file=sys.stderr)
+            return None
+        passed[rule_id] = passed.get(rule_id, 0) + occurrences
     return passed
 
 
@@ -618,8 +707,18 @@ def summarize_pdfs(pdfs: list[dict[str, Any]]) -> dict[str, Any]:
 def coerce_int(value: Any) -> int | None:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def count_or_none(value: Any) -> int | None:
+    """A count as the API should send one: a whole number, 0 or more. None for
+    anything else (missing, negative, true or false, a fraction, text that is
+    not a number), so that a bad value is never read as a count."""
+    number = coerce_int(value)
+    if number is None or number < 0 or isinstance(value, bool) or (isinstance(value, float) and value != number):
+        return None
+    return number
 
 
 def coerce_float(value: Any) -> float | None:
@@ -710,9 +809,8 @@ def aggregate_site_issues(issues: list[dict[str, Any]]) -> dict[str, Any]:
     for issue in issues:
         raw_level = issue.get("conformance")
         level = normalize_level(raw_level)
-        raw_occurrences = issue.get("occurrences")
-        occ = coerce_int(raw_occurrences)
-        if occ is None or occ < 0 or isinstance(raw_occurrences, bool) or (isinstance(raw_occurrences, float) and raw_occurrences != occ):
+        occ = count_or_none(issue.get("occurrences"))
+        if occ is None:
             raise ValueError("Malformed Siteimprove issue: missing or invalid occurrence count")
         pages_affected = coerce_int(issue.get("pages")) or 0
         if pages_affected > max_pages_affected:
@@ -1015,6 +1113,9 @@ def main() -> None:
                 elif request is not None:
                     # Timeouts and dropped connections carry the request, not a response.
                     detail += f" on {urlparse(request.url or '').path or '?'}"
+                elif isinstance(exc, ValueError):
+                    # A list or a count that could not be trusted: say which.
+                    detail += f": {exc}"
                 print(f"  ! skipping site {bad.get('id')} "
                       f"({bad.get('site_name') or bad.get('url')}): {detail}", file=sys.stderr)
                 continue
