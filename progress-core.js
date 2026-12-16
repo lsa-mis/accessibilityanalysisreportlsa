@@ -200,11 +200,15 @@
   // A site's address when the pages may link to it: an http or https address,
   // trimmed. "" for anything else, such as javascript: or data: in a row of
   // the site export, which the pages then show as text and never as a link.
+  // The scheme and its two slashes must be written out: "https:example.edu"
+  // parses on its own, but a link to it on an https page is a path on that
+  // page's site, not the site it names.
   function webAddress(url) {
     const text = String(url ?? "").trim();
+    if (!/^https?:\/\//i.test(text)) return "";
     try {
-      const { protocol } = new URL(text);
-      return protocol === "http:" || protocol === "https:" ? text : "";
+      const { protocol, host } = new URL(text);
+      return (protocol === "http:" || protocol === "https:") && host ? text : "";
     } catch (_) {
       return "";
     }

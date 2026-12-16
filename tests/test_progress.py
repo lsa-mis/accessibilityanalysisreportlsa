@@ -340,6 +340,7 @@ class FetchTests(unittest.TestCase):
         page = self.page
         self.assertEqual(self.read_list(page("ab", 5, 3), page("cd", 5, 3), page("e", 5, 3)), (list("abcde"), [1, 2, 3]))
         self.assertEqual(self.read_list(page("", 0, 0)), ([], [1]), "an empty list is a whole list")
+        self.assertEqual(self.read_list(page("", 0, 1)), ([], [1]), "also when it says it has one page")
         self.assertEqual(self.read_list(page("ab", 2, 1)), (list("ab"), [1]))
         # Only one of the two totals: the other still says where the list ends.
         self.assertEqual(self.read_list(page("ab", total_pages=2), page("c", total_pages=2)), (list("abc"), [1, 2]))
@@ -354,7 +355,11 @@ class FetchTests(unittest.TestCase):
         cut_short = {
             "page 2 of 3 came back empty": [page("ab", 5, 3), page("", 5, 3)],
             "page 2 came back empty": [page("ab", total_items=5), page("", total_items=5)],
-            "4 items received, total_items is 5": [page("ab", 5, 3), page("cd", 5, 3), page("", 5, 3)],
+            # The last page empty: only the page count says where the list ends, and an
+            # empty last page means the list lost items while it was read.
+            "page 2 of 2 came back empty": [page("ab", total_pages=2), page("", total_pages=2)],
+            "page 3 of 3 came back empty": [page("ab", 5, 3), page("cd", 5, 3), page("", 5, 3)],
+            "4 items received, total_items is 5": [page("ab", 5, 2), page("cd", 5, 2)],
             "3 items received, total_items is 2": [page("ab", 2, 2), page("c", 2, 2)],
             "1 items received, total_items is 9": [page("a", 9, 1)],
             "page 1 gave total_pages 3 and total_items 5, page 2 gave 2 and 4": [page("ab", 5, 3), page("cd", 4, 2)],
@@ -379,7 +384,7 @@ class FetchTests(unittest.TestCase):
                 page("ab", 4, 2), page("cd", 4, 2)]) as get:
             result = fetch.paginate(None, "/sites"), self.asked(get)
         self.assertEqual(result, (list("abcd"), [1, 2, 1, 2]))
-        self.assertIn("reading a list again: Siteimprove list /sites did not add up: 2 items received, total_items is 3",
+        self.assertIn("reading a list again: Siteimprove list /sites did not add up: page 2 of 2 came back empty",
                       log.getvalue())
 
     def test_a_list_that_does_not_add_up_stops_the_collection(self):

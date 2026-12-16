@@ -235,4 +235,19 @@ test("only an http or https address is ever used as a link", () => {
     "//example.edu/lab/", "example.edu/lab/", "https://", "", null, undefined]) {
     assert.equal(core.webAddress(url), "", String(url));
   }
+  // Addresses that parse on their own but, as a link on the published https
+  // page, would be a path on that page's site instead of the site they name.
+  const published = "https://lsa-mis.github.io/accessibilityanalysisreportlsa/dashboard/";
+  for (const url of ["https:example.edu/lab/", "https:/example.edu/lab/", "HTTPS:example.edu"]) {
+    assert.notEqual(new URL(url, published).host, new URL(url).host, `${url} is not where it seems from the published page`);
+    assert.equal(core.webAddress(url), "", url);
+  }
+  // The same rule for http, where the same trap opens on an http page.
+  assert.equal(core.webAddress("http:example.edu/lab/"), "");
+  // Whatever is accepted opens the same place from the published page as on its own.
+  for (const url of ["https://example.edu/lab/", "http://example.edu", "HTTPS://Example.edu/Lab", "https:////example.edu/lab/"]) {
+    const address = core.webAddress(url);
+    assert.notEqual(address, "", url);
+    assert.equal(new URL(address, published).href, new URL(address).href, url);
+  }
 });

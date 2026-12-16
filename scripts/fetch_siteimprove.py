@@ -421,7 +421,10 @@ def _read_list(session: requests.Session, path: str, params: dict[str, Any]) -> 
             last = True  # no totals at all: only a page that is not full can be the whole list
         else:
             raise ValueError(f"Malformed Siteimprove page for {path}: a full page without total_pages or total_items")
-        if last:
+        # Only an empty list has an empty page: its first and only one. An empty
+        # page anywhere else, the last page included, means the list changed or
+        # was cut short while it was read.
+        if last and (batch or page == 1):
             break
         if not batch:
             raise ListDidNotAddUp(
@@ -441,11 +444,11 @@ def paginate(session: requests.Session, path: str, params: dict[str, Any] | None
     pages and items the whole list has. A list cut short would be published
     as if it were whole: a portfolio missing sites, a site missing issues. So
     the pages are checked against what they state. A page with no items
-    before the last one, totals that change from page to page, and a final
-    count that differs from total_items all raise ListDidNotAddUp, after
-    the list has been read LIST_READS times, since a crawl that finishes
-    part-way through a read changes a list too. A page that states no totals
-    is taken as the whole list only when it is not full."""
+    (other than the single page of an empty list), totals that change from
+    page to page, and a final count that differs from total_items all raise
+    ListDidNotAddUp, after the list has been read LIST_READS times, since a
+    crawl that finishes part-way through a read changes a list too. A page
+    that states no totals is taken as the whole list only when it is not full."""
     params = dict(params or {})
     params.setdefault("page_size", PAGE_SIZE)
     for read in range(1, LIST_READS + 1):
