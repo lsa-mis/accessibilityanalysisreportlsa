@@ -3,9 +3,14 @@
 
 Site tags come only from a manual Siteimprove export, so nothing refreshes
 them unless someone exports again. Run by
-.github/workflows/site-tags-reminder.yml: when the file is older than the
-limit this opens one GitHub issue, and once the file is updated it closes
+.github/workflows/site-tags-reminder.yml: when the last import is older than
+the limit this opens one GitHub issue, and after the next import it closes
 that issue again.
+
+An import is the newest commit to either data/site-tags.csv or
+data/site-tags-checked.json. update_site_tags.py writes the second one with
+every import, also when the export matches the committed CSV exactly: such
+an export changes no tags, but it shows that someone checked.
 
     python3 scripts/check_site_tags_age.py --dry-run    # only say what it would do
 """
@@ -21,20 +26,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CSV_RELATIVE = "data/site-tags.csv"
+CHECKED_RELATIVE = "data/site-tags-checked.json"
 DEFAULT_MAX_AGE_DAYS = 30
 # An open issue whose title starts with this is the reminder.
 TITLE_PREFIX = "Refresh site-tags.csv"
 
 ISSUE_BODY = """\
-`{path}` was last updated on **{day}**, {age} days ago. The dashboard and the Asana sync take site tags only \
-from this file, so sites added or retagged in Siteimprove since then are missing or out of date.
+The site export was last imported on **{day}**, {age} days ago. The dashboard and the Asana sync take site tags \
+only from `{path}`, so sites added or retagged in Siteimprove since then are missing or out of date.
 
 **To refresh it**
 
 1. In Siteimprove, open **Settings → Sites** and choose **Export**. Clear any search or filter first.
-2. Run `python3 scripts/update_site_tags.py ~/Downloads/sites.csv --pr`, then merge the pull request it opens.
+2. Run `python3 scripts/update_site_tags.py ~/Downloads/sites.csv --pr`, then merge the pull request it opens. \
+If nothing changed in Siteimprove, that pull request only records the check.
 
-This issue closes on its own once the file is updated. More detail is in \
+This issue closes on its own after the next import. More detail is in \
 `docs/site-tags.md`.
 """
 
@@ -43,17 +50,25 @@ def gh(*args: str) -> str:
     return subprocess.run(["gh", *args], cwd=ROOT, check=True, text=True, capture_output=True).stdout.strip()
 
 
-def last_updated() -> datetime:
-    """When the file last changed on the default branch.
+def last_commit(path: str) -> datetime | None:
+    """When a file last changed on the default branch, or None if it never did.
 
     Asked of the GitHub API because a workflow checkout is shallow, so
     `git log` there only knows the newest commit.
     """
-    stamp = gh("api", f"repos/{{owner}}/{{repo}}/commits?path={CSV_RELATIVE}&per_page=1",
+    stamp = gh("api", f"repos/{{owner}}/{{repo}}/commits?path={path}&per_page=1",
                "--jq", ".[0].commit.committer.date")
     if not stamp or stamp == "null":
-        raise SystemExit(f"{CSV_RELATIVE} has no commits on the default branch.")
+        return None
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
+def last_updated() -> datetime:
+    """When the site export was last imported: the newest commit to the CSV or to the record of the last check."""
+    found = [stamp for stamp in (last_commit(CSV_RELATIVE), last_commit(CHECKED_RELATIVE)) if stamp]
+    if not found:
+        raise SystemExit(f"{CSV_RELATIVE} has no commits on the default branch.")
+    return max(found)
 
 
 def open_reminder() -> int | None:
@@ -67,7 +82,7 @@ def check(max_age_days: int, assignees: list[str], dry_run: bool, now: datetime 
     day = updated.date().isoformat()
     age = ((now or datetime.now(timezone.utc)) - updated).days
     reminder = open_reminder()
-    state = (f"{CSV_RELATIVE} was updated {age} day{'' if age == 1 else 's'} ago ({day}); "
+    state = (f"The site export was last imported {age} day{'' if age == 1 else 's'} ago ({day}); "
              f"the limit is {max_age_days}.")
     if age > max_age_days and reminder is None:
         if dry_run:
@@ -79,7 +94,7 @@ def check(max_age_days: int, assignees: list[str], dry_run: bool, now: datetime 
     if age <= max_age_days and reminder is not None:
         if dry_run:
             return f"{state} Dry run: would close reminder #{reminder}."
-        gh("issue", "close", str(reminder), "--comment", f"`{CSV_RELATIVE}` was updated on {day}. Closing.")
+        gh("issue", "close", str(reminder), "--comment", f"The site export was imported on {day}. Closing.")
         return f"{state} Closed reminder #{reminder}."
     if reminder is not None:
         return f"{state} Reminder #{reminder} is already open."
