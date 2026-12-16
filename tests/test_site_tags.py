@@ -128,6 +128,15 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual([(row["site_id"], row["pages"], row["tags"]) for row in inventory],
                          [(11, 7, ["LSA", "AEM"]), (12, 0, [])])
 
+    def test_the_exports_page_count_is_a_count_or_unknown(self):
+        sites = [site(13, "https://example.umich.edu/c/", pages='"1,234"'), site(14, "https://example.umich.edu/d/", pages="-3"),
+                 site(15, "https://example.umich.edu/e/", pages="2.5"), site(16, "https://example.umich.edu/f/", pages="")]
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "site-tags.csv"
+            path.write_bytes(published(sites))
+            inventory = fetch.load_inventory_rows(path)
+        self.assertEqual([row["pages"] for row in inventory], [1234, None, None, None])
+
     def lookups(self, sites):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "site-tags.csv"

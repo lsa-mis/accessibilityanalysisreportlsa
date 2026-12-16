@@ -288,7 +288,32 @@ class FetchTests(unittest.TestCase):
         for value in (None, -1, 1.5, True, "many", float("inf")):
             with self.assertRaisesRegex(ValueError, "occurrence count"):
                 fetch.aggregate_site_issues([{"conformance": "A", "occurrences": value}])
+            # Nor can a failing check affect zero pages because its page count is missing.
+            with self.assertRaisesRegex(ValueError, "page count"):
+                fetch.aggregate_site_issues([{"conformance": "A", "occurrences": 3, "pages": value}])
+        self.assertEqual(fetch.aggregate_site_issues([{"conformance": "A", "occurrences": 3, "pages": 0}])["max_pages_affected"], 0)
         self.assertEqual([fetch.count_or_none(value) for value in (0, 7, 7.0, "7")], [0, 7, 7, 7])
+
+    def test_other_counts_from_the_api_are_whole_numbers_or_unknown(self):
+        for total, expected in ((7, 7), (0, 0), ("7", 7), (None, None), (-1, None), (1.5, None), (True, None), ("many", None)):
+            with self.subTest(spelling_total=total), patch.object(fetch, "get", return_value={"total_items": total}):
+                self.assertEqual(fetch.fetch_misspelling_counts(None, 1),
+                                 {"misspellings": expected, "potential_misspellings": expected, "misspelling_pages": expected})
+        with patch.object(fetch, "get", return_value=["not", "an", "envelope"]):
+            self.assertEqual(set(fetch.fetch_misspelling_counts(None, 1).values()), {None})
+        # A site's page count: unknown rather than read as 1, -1 or 2.
+        for pages, expected in ((10, 10), (0, 0), (True, None), (-1, None), (2.5, None), ("lots", None), (None, None)):
+            with self.subTest(pages=pages):
+                row = fetch.shape_site_row({"id": 1, "pages": pages}, {}, fetch.aggregate_site_issues([]))
+                self.assertEqual(row["pages"], expected)
+
+    def test_a_malformed_issue_row_fails_its_site_and_the_log_names_it(self):
+        row = {"rule_id": 9, "conformance": "aa", "occurrences": 4, "pages": None, "help": {"title": "Rule 9"}}
+        with tempfile.TemporaryDirectory() as temporary:
+            log = self.stopped_collection(temporary, **self.healthy(fetch_site_issues=[row]))
+            self.assertFalse((Path(temporary) / "sites.json").exists(), "nothing is written")
+        self.assertIn("! skipping site 1 (https://example.edu): ValueError: Malformed Siteimprove issue: "
+                      "missing or invalid page count", log)
 
     @staticmethod
     def page(items, total_items=None, total_pages=None):

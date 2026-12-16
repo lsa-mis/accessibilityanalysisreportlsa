@@ -271,7 +271,7 @@ def load_inventory_rows(path: Path = SITE_TAG_CSV_PATH) -> list[dict[str, Any]]:
             tags = [t.strip() for t in TAG_SPLIT_RE.split(tags_field) if t.strip()]
             rows.append({"site_id": site_id, "name": name or url,
                          "url": url, "tags": tags,
-                         "pages": coerce_int((row.get("pages_crawled_in_last_scan") or "").replace(",", ""))})
+                         "pages": count_or_none((row.get("pages_crawled_in_last_scan") or "").replace(",", ""))})
     return rows
 
 
@@ -635,7 +635,8 @@ def fetch_misspelling_counts(session: requests.Session, site_id: int) -> dict[st
     for key, path in endpoints:
         try:
             payload = get(session, f"{API_ROOT}/sites/{site_id}{path}?page_size=1")
-            counts[key] = coerce_int(payload.get("total_items"))
+            # A total that is not a whole number of 0 or more is unknown, like a missing one.
+            counts[key] = count_or_none(payload.get("total_items")) if isinstance(payload, dict) else None
         except requests.HTTPError:
             pass
     return counts
@@ -800,6 +801,9 @@ def add_points(issues: list[dict[str, Any]] | None, passed: dict[int, int] | Non
 
 
 def aggregate_site_issues(issues: list[dict[str, Any]]) -> dict[str, Any]:
+    """One site's failing checks, added up. Every row must carry a usable count
+    of occurrences and of pages: a row without one raises ValueError, and the
+    site is reported as failed, rather than counted with a made-up zero."""
     by_level = {k: {"issues": 0, "occurrences": 0, "pages": 0} for k in LEVEL_KEYS}
     total_issues = 0
     total_occurrences = 0
@@ -812,7 +816,9 @@ def aggregate_site_issues(issues: list[dict[str, Any]]) -> dict[str, Any]:
         occ = count_or_none(issue.get("occurrences"))
         if occ is None:
             raise ValueError("Malformed Siteimprove issue: missing or invalid occurrence count")
-        pages_affected = coerce_int(issue.get("pages")) or 0
+        pages_affected = count_or_none(issue.get("pages"))
+        if pages_affected is None:
+            raise ValueError("Malformed Siteimprove issue: missing or invalid page count")
         if pages_affected > max_pages_affected:
             max_pages_affected = pages_affected
 
@@ -849,10 +855,10 @@ def shape_site_row(
     site_name = site.get("site_name") or site.get("sitename") or site.get("name")
     url = site.get("url") or site.get("site")
 
-    # Authoritative page count from /sites; fall back to derived only if
-    # the API value is missing entirely (0 is a legitimate value — not crawled).
-    api_pages = site.get("pages")
-    pages = coerce_int(api_pages) if api_pages is not None else None
+    # Authoritative page count from /sites. 0 is a legitimate value (not
+    # crawled); a value that is not a count is unknown, and the export's count
+    # is used instead (see main()).
+    pages = count_or_none(site.get("pages"))
     pages_with_issues = rollup.get("max_pages_affected") or 0
 
     # Tags are exclusively merged from data/site-tags.csv at the call site
@@ -947,9 +953,10 @@ def _accumulate_rule(bucket: dict[str, Any], issue: dict[str, Any], site_id: Any
     bucket["difficulty"] = bucket["difficulty"] or coerce_int(issue.get("difficulty"))
     if site_id is not None:
         bucket["sites_affected"].add(site_id)
-    occurrences = coerce_int(issue.get("occurrences")) or 0
+    # Rows that reach the rollup were checked by aggregate_site_issues().
+    occurrences = count_or_none(issue.get("occurrences")) or 0
     bucket["total_occurrences"] += occurrences
-    pages = coerce_int(issue.get("pages")) or 0
+    pages = count_or_none(issue.get("pages")) or 0
     if pages > bucket["max_pages"]:
         bucket["max_pages"] = pages
     if site_id is not None:
@@ -1051,12 +1058,15 @@ def main() -> None:
                       if s.get("id") is not None and not is_junk_url(s.get("url"))]
 
     def fetch_one(site: dict[str, Any]) -> tuple[
-        dict[str, Any], dict[str, Any], list[dict[str, Any]] | None,
+        dict[str, Any], dict[str, Any], list[dict[str, Any]] | None, dict[str, Any],
         dict[str, Any], dict[str, Any], dict[str, int | None], dict[str, Any]
     ]:
         site_id = site["id"]
         target = fetch_site_target(session, site_id)
         issues = fetch_site_issues(session, site_id)
+        # Added up here, in the site's own worker: a malformed row fails this
+        # site, which the log then names (! skipping site ...).
+        rollup = aggregate_site_issues(issues or [])
         # Passed counts only matter for sites with issues to put points on.
         add_points(issues, fetch_site_passed(session, site_id) if issues else {}, target)
         detail = fetch_site_detail(session, site_id)
@@ -1068,7 +1078,7 @@ def main() -> None:
                 pdfs[key] = None
         spelling = fetch_misspelling_counts(session, site_id)
         crawl = fetch_crawl_status(session, site_id)
-        return site, target, issues, detail, pdfs, spelling, crawl
+        return site, target, issues, rollup, detail, pdfs, spelling, crawl
 
     site_rows: list[dict[str, Any]] = []
     per_site_issues: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
@@ -1101,7 +1111,7 @@ def main() -> None:
             # Collect failure diagnostics before rejecting the observation;
             # never publish a silently incomplete portfolio.
             try:
-                site, target, issues, detail, pdfs, spelling, crawl = future.result()
+                site, target, issues, rollup, detail, pdfs, spelling, crawl = future.result()
             except Exception as exc:  # noqa: BLE001 — resilience over precision
                 bad = futures[future]
                 failed_sites += 1
@@ -1120,7 +1130,6 @@ def main() -> None:
                       f"({bad.get('site_name') or bad.get('url')}): {detail}", file=sys.stderr)
                 continue
             per_site_issues.append((site, issues or []))
-            rollup = aggregate_site_issues(issues or [])
             row = shape_site_row(site, target, rollup)
             row["issues_available"] = issues is not None
             if issues is None:
