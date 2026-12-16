@@ -191,6 +191,16 @@ test("daily metrics preserve unavailable and zero data with metric-specific cove
   assert.equal(noScores.ready.after, null);
   assert.equal(noScores.ready.change, null);
 });
+test("a sum covers the sites that have the count, and is unknown, not zero, when none does", () => {
+  const pages = s => s.pages_with_issues;
+  assert.equal(core.sumKnown([{ pages_with_issues: 4 }, { pages_with_issues: null }, { pages_with_issues: 0 }, {}], pages), 4);
+  assert.equal(core.sumKnown([{ pages_with_issues: 0 }, { pages_with_issues: null }], pages), 0, "a known zero is a zero");
+  assert.equal(core.sumKnown([{ pages_with_issues: null }, {}], pages), null, "sites, and no site with the count");
+  assert.equal(core.sumKnown([{ pages_with_issues: "12" }, { pages_with_issues: -3 }, { pages_with_issues: NaN }], pages), null,
+    "text, a negative number and NaN are not counts");
+  assert.equal(core.sumKnown([], pages), 0, "no sites: nothing to add up, and nothing missing");
+});
+
 test("month shortcuts clamp month-end and leap dates, never go forward", () => {
   const e = date => ({ date, generated_at: date + "T07:00:00Z", path: date });
   assert.equal(core.baseline([e("2026-02-28"), e("2026-03-01")], e("2026-03-31"), "month").date, "2026-02-28");

@@ -2,6 +2,13 @@
   "use strict";
   const excluded = new Set(["test sites", "development"]);
   const numeric = v => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  // The sum of one count over some sites, from the sites that have it. Null
+  // when there are sites and not one of them has the count: "nobody knows" is
+  // not 0. For no sites at all the sum is 0.
+  function sumKnown(sites, valueOf) {
+    const known = sites.map(valueOf).filter(numeric);
+    return known.length || !sites.length ? known.reduce((total, value) => total + value, 0) : null;
+  }
   const labels = s => (s.tags || []).map(t => t.replace(/^tag:/, "").trim().toLowerCase());
   const wordpress = s => labels(s).some(t => t === "wp" || t === "wordpress" || t.startsWith("wp-"));
   const visible = s => !labels(s).some(t => excluded.has(t));
@@ -195,7 +202,7 @@
     if (typeof value === "string" && /^[\s]*[=+\-@]/.test(text)) text = "'" + text;
     return `"${text.replace(/"/g, '""')}"`;
   }
-  const api = { numeric, labels, wordpress, visible, reliable, platform, readyThreshold, ready, READY_THRESHOLDS, department, compare, compareDates, issueChanges, daily, since, TRACKING_START, baseline, csvCell, pair };
+  const api = { numeric, sumKnown, labels, wordpress, visible, reliable, platform, readyThreshold, ready, READY_THRESHOLDS, department, compare, compareDates, issueChanges, daily, since, TRACKING_START, baseline, csvCell, pair };
   root.ProgressCore = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

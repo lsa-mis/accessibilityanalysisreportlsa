@@ -52,7 +52,10 @@
   function run(i) {
     const item = items[i];
     if (!item) return;
-    close(false);
+    // Focus goes back to where the search was opened from before the action
+    // runs. An action that opens a panel notes the focused control as the
+    // place to return to, and that must not be this dialog's hidden input.
+    close();
     item.run();
   }
 
@@ -110,10 +113,12 @@
     input.focus();
   }
 
-  function close(restore = true) {
+  function close() {
     if (!overlay || overlay.hidden) return;
     overlay.hidden = true;
-    if (restore && opener && document.contains(opener) && opener.focus) opener.focus();
+    if (opener && opener !== document.body && document.contains(opener) && opener.focus) opener.focus();
+    // Nowhere to go back to: focus is at least taken off the hidden input.
+    if (document.activeElement === input) input.blur();
   }
 
   // cfg: { sites: () => [{label, sub, pill, pillClass, search, run}], actions: () => [{label, run}] }

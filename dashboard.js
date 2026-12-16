@@ -36,6 +36,8 @@ const isDefaultScan = () => sameSet(state.scanFilters, DEFAULT_SCAN);
 function resetSet(set, values) { set.clear(); for (const v of values) set.add(v); }
 
 const fmtNumber = (v) => v === null || v === undefined ? "—" : Number(v).toLocaleString("en-US");
+// The sum of a count over the sites that have it; null, shown as a dash, when none does.
+const sumKnown = (sites, valueOf) => ProgressCore.sumKnown(sites, valueOf);
 const fmtPct = (v) => v === null || v === undefined || Number.isNaN(Number(v)) ? "—" : Number(v).toFixed(1) + "%";
 // Points you can gain: two decimals, as Siteimprove shows them.
 const fmtPoints = (v) => v === null || v === undefined ? "—" : Number(v).toFixed(2);
@@ -182,8 +184,11 @@ function applyFilters() {
   return state.sites.filter(s => matchesBaseFilters(s, false));
 }
 
-// Sum across the levels the user chose; with no level filter, every visible
-// level (A + AA + ARIA + BP). Null when issue data is missing for the site.
+// "Issues (occurrences)" in the All sites table, its sorting and its CSV: the
+// occurrences of the issue types the Issue type filter shows. That is Level
+// A, AA and ARIA until the filter is changed, and every type (A + AA + ARIA +
+// BP) when "All types" is chosen, which empties the set. Null when issue data
+// is missing for the site.
 function selectedOccurrences(s) {
   if (s.issues_available === false) return null;
   if (state.levelFilters.size === 0) return (s.lvl_a || 0) + (s.lvl_aa || 0) + (s.lvl_aria || 0) + (s.lvl_bp || 0);
@@ -193,13 +198,6 @@ function selectedOccurrences(s) {
   if (state.levelFilters.has("ARIA")) sum += s.lvl_aria || 0;
   if (state.levelFilters.has("BP")) sum += s.lvl_bp || 0;
   return sum;
-}
-
-// "Issues (occurrences)" headline: Level A + AA + ARIA unless a level filter is set.
-function headlineIssues(s) {
-  if (s.issues_available === false) return null;
-  if (state.levelFilters.size) return selectedOccurrences(s);
-  return (s.lvl_a || 0) + (s.lvl_aa || 0) + (s.lvl_aria || 0);
 }
 
 // Manual-testing handoff (a program threshold, not a compliance claim): the
@@ -402,7 +400,7 @@ function renderActiveFilters(count) {
     `<button type="button" class="active-chip" data-index="${i}" aria-label="${f.reset ? "Reset" : "Remove filter"} ${escapeHtml(f.label)}">${escapeHtml(f.label)}
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>`).join("");
   box._filters = list;
-  $("filter-status").textContent = `${count.toLocaleString("en-US")} sites shown${list.length ? ", filtered by " + list.map(f => f.label).join(", ") : ""}.`;
+  $("filter-status").textContent = `${count.toLocaleString("en-US")} site${count === 1 ? "" : "s"} shown${list.length ? ", filtered by " + list.map(f => f.label).join(", ") : ""}.`;
 }
 
 // What the view covers, for captions, briefs and exports, defaults included.
@@ -464,16 +462,17 @@ function renderSummary(filtered) {
   const pdfSites = filtered.filter(s => s.pdfs_available !== false);
   const avg = mean(scored.map(s => s.target_percentage));
   const med = median(scored.map(s => s.target_percentage));
-  const pagesTotal = filtered.reduce((n, s) => n + (s.pages || 0), 0);
-  const pagesIssues = filtered.reduce((n, s) => n + (s.pages_with_issues || 0), 0);
+  const pagesTotal = sumKnown(filtered, s => s.pages);
+  const pagesIssues = sumKnown(filtered, s => s.pages_with_issues);
   // The Overview has no Issue type filter: its headline always counts the site target's issues.
   const targetIssues = s => (s.lvl_a || 0) + (s.lvl_aa || 0) + (s.lvl_aria || 0);
   const occ = issueSites.length ? issueSites.reduce((n, s) => n + targetIssues(s), 0) : null;
-  const pdf = pdfSites.length ? pdfSites.reduce((n, s) => n + (s.pdfs_with_issues || 0), 0) : null;
+  // A PDF list can be read without saying how many of its PDFs have issues.
+  const pdf = pdfSites.length ? sumKnown(pdfSites, s => s.pdfs_with_issues) : null;
   const cards = [
     ["Sites", fmtNumber(filtered.length), `${fmtNumber(scored.length)} have a score. ${fmtNumber(failed)} checks failed.`],
     ["Average score", avg === null ? "—" : avg.toFixed(1) + "%", med === null ? "No sites have a score" : `Half of sites score ${med.toFixed(1)}% or more`],
-    ["Pages with issues", fmtNumber(pagesIssues), `out of ${fmtNumber(pagesTotal)} pages checked`],
+    ["Pages with issues", fmtNumber(pagesIssues), pagesTotal === null ? "Page counts are not available for these sites" : `out of ${fmtNumber(pagesTotal)} pages checked`],
     ["Issues (occurrences)", fmtNumber(occ), `Each time a required check fails on a page.${pdf === null ? "" : " Also " + fmtNumber(pdf) + " PDFs to fix."}`],
   ];
   $("summary-cards").innerHTML = cards.map(([t, v, sub]) =>
@@ -773,7 +772,7 @@ function exportMissingCSV() {
 function renderReady(filtered) {
   const ready = readySites(filtered);
   $("ready-count").textContent = fmtNumber(ready.length);
-  $("ready-pages").textContent = fmtNumber(ready.reduce((n, s) => n + (s.pages || 0), 0));
+  $("ready-pages").textContent = fmtNumber(sumKnown(ready, s => s.pages));
   $("ready-list").innerHTML = ready.length ? ready.map(s =>
     `<tr class="ready-row"><td><button type="button" class="name-btn" data-site="${escapeHtml(s.id)}">${escapeHtml(siteLabel(s))}</button>${siteAddressLine(s)}</td>
       <td>${escapeHtml(s.platform)}</td><td class="num tnum">${fmtPct(s.target_percentage)} <span class="muted">(line ${readyLine(s)}%)</span></td><td class="num tnum">${fmtNumber(s.pages)}</td><td>${escapeHtml(longDate(s.last_crawl))}</td></tr>`).join("")
@@ -801,7 +800,7 @@ const EXTRA_COLUMNS = [
   ["lvl_a", "Level A", "number"], ["lvl_aa", "Level AA", "number"], ["lvl_aria", "ARIA", "number"], ["lvl_bp", "Best practices", "number"],
   ["pdfs_with_issues", "PDFs to fix", "number"], ["misspellings", "Spelling errors", "number"],
 ];
-const sortValue = (s, key) => key === "issues" ? headlineIssues(s) : s[key];
+const sortValue = (s, key) => key === "issues" ? selectedOccurrences(s) : s[key];
 function compareSites(a, b) {
   const col = [...KEY_COLUMNS, ...EXTRA_COLUMNS].find(c => c[0] === state.sortKey) || KEY_COLUMNS[0];
   const av = sortValue(a, state.sortKey), bv = sortValue(b, state.sortKey);
@@ -837,7 +836,7 @@ function renderTable(filtered) {
       `<td>${escapeHtml(s.platform)}</td>`,
       `<td>${scoreCell(s)}</td>`,
       `<td class="num tnum">${s.scan === "failed" ? "—" : fmtNumber(s.pages)}</td>`,
-      `<td class="num tnum">${fmtNumber(headlineIssues(s))}</td>`,
+      `<td class="num tnum">${fmtNumber(selectedOccurrences(s))}</td>`,
     ];
     if (state.allColumns) cells.push(
       `<td class="num tnum">${fmtScore(s.score)}</td>`,
@@ -849,7 +848,7 @@ function renderTable(filtered) {
       `<td class="num tnum">${fmtNumber(s.misspellings)}</td>`);
     return `<tr>${cells.join("")}</tr>`;
   }).join("") : `<tr><td colspan="${cols.length}" class="empty">No sites match these filters. <button type="button" class="link-btn" data-clear-filters>Reset filters</button></td></tr>`;
-  $("row-count").textContent = `${rows.length.toLocaleString("en-US")} of ${filtered.length.toLocaleString("en-US")} sites shown`;
+  $("row-count").textContent = `${rows.length.toLocaleString("en-US")} of ${filtered.length.toLocaleString("en-US")} site${filtered.length === 1 ? "" : "s"} shown`;
   $("show-all-rows").hidden = state.showAllRows || sorted.length <= 100;
   $("show-all-rows").textContent = `Show all ${sorted.length.toLocaleString("en-US")} sites`;
   $("sites-table").setAttribute("aria-label", `Sites, ${filterDescription()}, sorted by ${(cols.find(c => c[0] === state.sortKey) || KEY_COLUMNS[0])[1]} ${state.sortDir === "asc" ? "ascending" : "descending"}`);
@@ -866,7 +865,7 @@ function exportCSV() {
     ["Pages checked", s => s.pages ?? ""], ["Last check", s => SCAN_WORDS[s.scan] || s.scan_status || ""], ["Last checked", s => s.last_crawl || ""],
     ["Pages with issues", s => s.pages_with_issues ?? ""], ["Kinds of issues", s => s.issue_types ?? ""],
     ["Level A occurrences", s => s.lvl_a ?? ""], ["Level AA occurrences", s => s.lvl_aa ?? ""], ["ARIA occurrences", s => s.lvl_aria ?? ""],
-    ["Best practice occurrences", s => s.lvl_bp ?? ""], ["Issues (occurrences)", s => headlineIssues(s) ?? ""],
+    ["Best practice occurrences", s => s.lvl_bp ?? ""], ["Issues (occurrences)", s => selectedOccurrences(s) ?? ""],
     ["PDFs", s => s.pdf_count ?? ""], ["PDFs to fix", s => s.pdfs_with_issues ?? ""], ["Spelling errors", s => s.misspellings ?? ""],
   ];
   download(`lsa-accessibility-${stamp()}${activeFilters().length ? "-filtered" : ""}-${filtered.length}sites.csv`, [
@@ -959,7 +958,37 @@ function openSite(id) {
 }
 
 // ---------------------------------------------------------------- render
+// A redraw writes most of the page again, and a button that is replaced takes
+// keyboard focus with it. keepFocus() notes the focused control before a
+// redraw; the function it returns puts focus on the control that now stands
+// in its place: the one with the same id, or the one with the same data-*
+// attributes in the same container. It does nothing when the control was not
+// replaced, so a handler that moves focus on purpose afterwards still decides.
+function keepFocus() {
+  const was = document.activeElement;
+  if (!(was instanceof HTMLElement) || was === document.body) return () => {};
+  let find = null;
+  if (was.id) find = () => $(was.id);
+  else {
+    const host = was.parentElement && was.parentElement.closest("[id]");
+    const marks = [...was.attributes].filter(a => a.name.startsWith("data-"));
+    if (host && marks.length) {
+      const selector = was.localName + marks.map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join("");
+      find = () => { const again = $(host.id); return again && again.querySelector(selector); };
+    }
+  }
+  return () => {
+    if (!find || document.contains(was)) return;
+    const now = find();
+    if (now) now.focus({ preventScroll: true });
+  };
+}
+
 function renderAll() {
+  const refocus = keepFocus();
+  // The Find a site box shows what is searched for: Reset all and the Search
+  // chip clear the search, and the box with it.
+  if ($("search").value !== state.search) $("search").value = state.search;
   renderFilterPills();
   const filtered = applyFilters();
   const base = state.sites.filter(s => matchesBaseFilters(s, true));
@@ -984,6 +1013,7 @@ function renderAll() {
   if (window.ProgressWidget) ProgressWidget.render(fetchData, {
     platforms: [...state.platformFilters], tags: [...state.tagFilters], search: state.search.trim(),
   });
+  refocus();
 }
 
 async function loadRulesQuietly() {
@@ -1031,7 +1061,8 @@ function wire() {
     const f = $("active-filters")._filters[Number(b.dataset.index)];
     if (f) { f.clear(); renderFilterPills(); renderAll(); $("filter-heading").focus(); }
   });
-  $("clear-filters").addEventListener("click", clearAllFilters);
+  // Reset all is hidden along with the last chip: focus goes where a removed chip sends it.
+  $("clear-filters").addEventListener("click", () => { clearAllFilters(); $("filter-heading").focus(); });
   $("hero-groups").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-group]");
     if (!b) return;
@@ -1050,18 +1081,29 @@ function wire() {
     if (site) { openSite(site.dataset.site); return; }
     const problem = e.target.closest("[data-problem]");
     if (problem) {
+      // Asked now: the redraw below replaces both lists, and this button with them.
+      const fromOverview = Boolean(problem.closest("#top-problems"));
       state.problemSelected = problem.dataset.problem;
       state.problemShowAll = false;
-      // A problem opened from the Overview must be in the list it opens: show its issue type.
-      const level = problem.dataset.level;
-      if (level && state.levelFilters.size && !state.levelFilters.has(level)) state.levelFilters.add(level);
+      if (fromOverview) {
+        // A problem opened from the Overview must be in the list it opens: show
+        // its issue type, and drop a "who fixes it" choice, which is made on
+        // the other tab and would leave out every problem of another group.
+        const level = problem.dataset.level;
+        if (level && state.levelFilters.size && !state.levelFilters.has(level)) state.levelFilters.add(level);
+        state.problemAudience = null;
+      }
       if (state.tab !== "problems") setTab("problems");
-      renderAll();
-      const t = $("problem-title");
-      if (t) {
+      renderAll(); // keeps focus on this problem's button in the list (keepFocus)
+      const title = $("problem-title");
+      if (title) {
         const box = $("problem-detail").getBoundingClientRect();
-        if (problem.closest("#top-problems") || box.top < 0 || box.top > innerHeight * 0.6) $("problem-detail").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-        if (problem.closest("#top-problems")) t.focus();
+        // From the Overview, or with the detail out of view: go to the detail,
+        // and take keyboard focus along to the problem's heading.
+        if (fromOverview || box.top < 0 || box.top > innerHeight * 0.6) {
+          $("problem-detail").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+          title.focus({ preventScroll: true });
+        }
       }
       return;
     }
@@ -1069,7 +1111,11 @@ function wire() {
     if (go) { setTab(go.dataset.goTab, true); return; }
     const reason = e.target.closest("[data-missing]");
     if (reason) { state.missingFilter = reason.dataset.missing; renderAll(); return; }
-    if (e.target.closest("[data-clear-filters]")) clearAllFilters();
+    if (e.target.closest("[data-clear-filters]")) {
+      clearAllFilters();
+      // "Reset filters" stood in the empty table, which now has rows: focus stays on that tab.
+      $(`panel-${state.tab}`).focus({ preventScroll: true });
+    }
   });
   $("aud-cards").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-audience]");
@@ -1079,7 +1125,14 @@ function wire() {
     state.problemShowAll = false;
     renderAll();
   });
-  $("aud-reset").addEventListener("click", () => { state.problemAudience = null; renderAll(); });
+  $("aud-reset").addEventListener("click", () => {
+    const shown = state.problemAudience;
+    state.problemAudience = null;
+    renderAll();
+    // The link hides itself: focus goes to the group it stopped showing.
+    const card = shown && $("aud-cards").querySelector(`button[data-audience="${CSS.escape(shown)}"]`);
+    if (card) card.focus();
+  });
   $("problem-sort").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-sort]");
     if (!b) return;
