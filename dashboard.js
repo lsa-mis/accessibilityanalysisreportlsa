@@ -1134,99 +1134,11 @@ function wire() {
   setTab(location.hash.slice(1));
 }
 
-// ---------------------------------------------------------------- password gate
-// Pages publishes only encrypted snapshots (data/<name>.enc.json written by
-// scripts/encrypt_data.py). On a loopback host with no encrypted files the
-// plain JSON is loaded and the gate is skipped.
-const PASSWORD_KEY = "lsa-dashboard-password";
-let dataKey = null;
-let encrypted = true;
-
-function b64ToBytes(b64) {
-  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-}
-
-async function fetchEncrypted(name) {
-  const res = await fetch(`data/${name}.enc.json`, { cache: "no-cache" });
-  if (!res.ok) {
-    const error = new Error(`HTTP ${res.status}`);
-    error.status = res.status;
-    throw error;
-  }
-  return res.json();
-}
-
-async function deriveKey(password, payload) {
-  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    { name: "PBKDF2", hash: "SHA-256", salt: b64ToBytes(payload.salt), iterations: payload.iterations },
-    base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
-}
-
-async function decryptPayload(key, payload) {
-  return ProgressClient.decrypt(key, payload);
-}
-
-async function fetchData(name) {
-  if (!/^(?:history\/)?[A-Za-z0-9_-]+$/.test(name)) throw new Error("Invalid data resource");
-  if (!encrypted) {
-    const compressed = name.startsWith("history/") && name !== "history/index";
-    const res = await fetch(`data/${name}${compressed ? ".json.gz" : ".json"}`, { cache: "no-cache" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return ProgressClient.decode(await res.arrayBuffer(), compressed ? "gzip" : "");
-  }
-  return decryptPayload(dataKey, await fetchEncrypted(name));
-}
-
-async function tryUnlock(password, payload) {
-  try {
-    const key = await deriveKey(password, payload);
-    await decryptPayload(key, payload);
-    dataKey = key;
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
-function storePassword(password) { try { sessionStorage.setItem(PASSWORD_KEY, password); } catch (_) {} }
-function storedPassword() { try { return sessionStorage.getItem(PASSWORD_KEY); } catch (_) { return null; } }
-
-function unlockPage() {
-  document.body.classList.remove("locked");
-  load();
-}
-
-async function startGate() {
-  let payload;
-  try {
-    payload = await fetchEncrypted("sites");
-  } catch (error) {
-    if (error.status === 404 && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
-      encrypted = false;
-      unlockPage();
-    } else {
-      $("gate-error").textContent = `Unable to load encrypted dashboard: ${error.message}`;
-    }
-    return;
-  }
-  const saved = storedPassword();
-  if (saved && await tryUnlock(saved, payload)) { unlockPage(); return; }
-  const form = $("gate-form"), input = $("gate-password"), error = $("gate-error"), button = form.querySelector("button");
-  input.focus();
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    error.textContent = "";
-    if (!input.value) { error.textContent = "Enter the password."; input.focus(); return; }
-    button.disabled = true;
-    button.textContent = "Unlocking…";
-    const ok = await tryUnlock(input.value, payload);
-    button.disabled = false;
-    button.textContent = "Unlock";
-    if (ok) { storePassword(input.value); unlockPage(); }
-    else { error.textContent = "Incorrect password. Try again."; input.select(); }
-  });
-}
+// ---------------------------------------------------------------- data
+// The password screen and the reading of data files are shared with the
+// Progress over time page: ProgressClient.start() and ProgressClient.load(),
+// in progress-client.js. fetchData(name) is this page's one way to read data.
+const fetchData = (name) => ProgressClient.load(name);
 
 wire();
-startGate();
+ProgressClient.start(load);
