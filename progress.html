@@ -23,8 +23,8 @@
     <form id="gate-form" novalidate>
       <h1>LSA Web Accessibility Data Dashboard</h1>
       <p class="muted" style="margin:0">Enter the shared password to see the data.</p>
-      <label for="password">Password</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required aria-describedby="gate-error">
+      <label for="gate-password">Password</label>
+      <input id="gate-password" type="password" autocomplete="current-password" required aria-describedby="gate-error">
       <button class="btn btn-primary" type="submit">Unlock</button>
       <p id="gate-error" class="gate-error" role="alert"></p>
     </form>
@@ -63,7 +63,8 @@
     <div id="report-error" class="notice" role="alert" hidden></div>
     <div id="refresh-warning" class="notice" role="status" hidden></div>
 
-    <section class="card stack comparison-card" aria-labelledby="comparison-heading">
+    <!-- Shown once two snapshots are saved: there is nothing to choose before that. -->
+    <section class="card stack comparison-card" id="compare" aria-labelledby="comparison-heading" hidden>
       <h2 id="comparison-heading" class="sr-only">Choose what to compare</h2>
       <div class="space-between">
         <div class="pill-row" role="group" aria-label="Dates being compared">

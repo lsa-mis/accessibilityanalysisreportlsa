@@ -4,6 +4,7 @@ import gzip
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -199,6 +200,56 @@ class FetchTests(unittest.TestCase):
         response.status_code = status
         return requests.HTTPError(response=response)
 
+    def collection(self, temporary, **replaced):
+        """Everything fetch.main() needs, patched: one site and no site export.
+        Pass a name from the fetch module to replace what it returns or raises."""
+        environment = {"SITEIMPROVE_EMAIL": "fixture", "SITEIMPROVE_API_KEY": "fixture",
+                       "SITEIMPROVE_OUTPUT_DIR": str(temporary)}
+        patches = [patch.dict(os.environ, environment), patch.object(fetch, "ping"),
+                   patch.object(fetch, "paginate", return_value=[{"id": 1, "url": "https://example.edu", "pages": 10}]),
+                   patch.object(fetch, "load_site_tag_csv", return_value=({}, {}, {})),
+                   patch.object(fetch, "load_inventory_rows", return_value=[])]
+        for name, value in replaced.items():
+            if isinstance(value, BaseException):
+                patches.append(patch.object(fetch, name, side_effect=value))
+            else:
+                patches.append(patch.object(fetch, name, return_value=value))
+        return patches
+
+    def run_collection(self, temporary, **replaced):
+        """fetch.main() with collection(); returns what it printed to stderr."""
+        log = io.StringIO()
+        patches = self.collection(temporary, **replaced)
+        try:
+            for item in patches:
+                item.start()
+            with redirect_stderr(log):
+                fetch.main()
+        finally:
+            for item in reversed(patches):
+                item.stop()
+        return log.getvalue()
+
+    def stopped_collection(self, temporary, **replaced):
+        """fetch.main() with collection(), which must stop with "Collection
+        incomplete" for its one site; returns what it printed to stderr."""
+        log = io.StringIO()
+        patches = self.collection(temporary, **replaced)
+        try:
+            for item in patches:
+                item.start()
+            with redirect_stderr(log), self.assertRaisesRegex(RuntimeError, "Collection incomplete: 1 site"):
+                fetch.main()
+        finally:
+            for item in reversed(patches):
+                item.stop()
+        return log.getvalue()
+
+    def healthy(self, **changes):
+        return {"fetch_site_target": {"site_target_percentage": 98, "accessibility_dci_target_score": 99},
+                "fetch_site_issues": [], "fetch_site_detail": {}, "fetch_site_pdfs": None,
+                "fetch_misspelling_counts": {}, "fetch_crawl_status": {}, **changes}
+
     def test_never_scanned_site_400_is_unavailable_not_a_failure(self):
         # Siteimprove answers 400 for sites it has never scanned (0 pages, no status).
         with patch.object(fetch, "get", side_effect=self.response_error(400)):
@@ -230,12 +281,133 @@ class FetchTests(unittest.TestCase):
                 fetch.fetch_site_issues(None, 1)
 
     def test_malformed_success_cannot_be_zero_issues(self):
-        with patch.object(fetch, "get", return_value={"error": "invalid payload"}):
-            with self.assertRaisesRegex(ValueError, "expected items array"):
-                fetch.paginate(None, "/sites")
-        for value in (None, -1, 1.5, True):
+        for payload in ({"error": "invalid payload"}, ["not", "an", "envelope"]):
+            with patch.object(fetch, "get", return_value=payload):
+                with self.assertRaisesRegex(ValueError, "expected items array"):
+                    fetch.paginate(None, "/sites")
+        for value in (None, -1, 1.5, True, "many", float("inf")):
             with self.assertRaisesRegex(ValueError, "occurrence count"):
                 fetch.aggregate_site_issues([{"conformance": "A", "occurrences": value}])
+            # Nor can a failing check affect zero pages because its page count is missing.
+            with self.assertRaisesRegex(ValueError, "page count"):
+                fetch.aggregate_site_issues([{"conformance": "A", "occurrences": 3, "pages": value}])
+        self.assertEqual(fetch.aggregate_site_issues([{"conformance": "A", "occurrences": 3, "pages": 0}])["max_pages_affected"], 0)
+        self.assertEqual([fetch.count_or_none(value) for value in (0, 7, 7.0, "7")], [0, 7, 7, 7])
+
+    def test_other_counts_from_the_api_are_whole_numbers_or_unknown(self):
+        for total, expected in ((7, 7), (0, 0), ("7", 7), (None, None), (-1, None), (1.5, None), (True, None), ("many", None)):
+            with self.subTest(spelling_total=total), patch.object(fetch, "get", return_value={"total_items": total}):
+                self.assertEqual(fetch.fetch_misspelling_counts(None, 1),
+                                 {"misspellings": expected, "potential_misspellings": expected, "misspelling_pages": expected})
+        with patch.object(fetch, "get", return_value=["not", "an", "envelope"]):
+            self.assertEqual(set(fetch.fetch_misspelling_counts(None, 1).values()), {None})
+        # A site's page count: unknown rather than read as 1, -1 or 2.
+        for pages, expected in ((10, 10), (0, 0), (True, None), (-1, None), (2.5, None), ("lots", None), (None, None)):
+            with self.subTest(pages=pages):
+                row = fetch.shape_site_row({"id": 1, "pages": pages}, {}, fetch.aggregate_site_issues([]))
+                self.assertEqual(row["pages"], expected)
+
+    def test_a_malformed_issue_row_fails_its_site_and_the_log_names_it(self):
+        row = {"rule_id": 9, "conformance": "aa", "occurrences": 4, "pages": None, "help": {"title": "Rule 9"}}
+        with tempfile.TemporaryDirectory() as temporary:
+            log = self.stopped_collection(temporary, **self.healthy(fetch_site_issues=[row]))
+            self.assertFalse((Path(temporary) / "sites.json").exists(), "nothing is written")
+        self.assertIn("! skipping site 1 (https://example.edu): ValueError: Malformed Siteimprove issue: "
+                      "missing or invalid page count", log)
+
+    @staticmethod
+    def page(items, total_items=None, total_pages=None):
+        """One page as Siteimprove sends it; a total left out is not stated."""
+        stated = {"total_items": total_items, "total_pages": total_pages}
+        return {"items": list(items), **{key: value for key, value in stated.items() if value is not None}}
+
+    def read_list(self, *pages):
+        """fetch.paginate("/sites") against these pages, two to a page.
+        Returns what it returned and the page numbers it asked for."""
+        with patch.object(fetch, "PAGE_SIZE", 2), patch.object(fetch, "get", side_effect=list(pages)) as get, \
+                redirect_stderr(io.StringIO()):
+            try:
+                return fetch.paginate(None, "/sites"), self.asked(get)
+            except ValueError as problem:
+                problem.asked = self.asked(get)
+                raise
+
+    @staticmethod
+    def asked(get):
+        return [int(re.search(r"page_size=2&page=(\d+)$", call.args[1])[1]) for call in get.call_args_list]
+
+    def test_a_whole_list_is_read_page_by_page(self):
+        page = self.page
+        self.assertEqual(self.read_list(page("ab", 5, 3), page("cd", 5, 3), page("e", 5, 3)), (list("abcde"), [1, 2, 3]))
+        self.assertEqual(self.read_list(page("", 0, 0)), ([], [1]), "an empty list is a whole list")
+        self.assertEqual(self.read_list(page("", 0, 1)), ([], [1]), "also when it says it has one page")
+        self.assertEqual(self.read_list(page("ab", 2, 1)), (list("ab"), [1]))
+        # Only one of the two totals: the other still says where the list ends.
+        self.assertEqual(self.read_list(page("ab", total_pages=2), page("c", total_pages=2)), (list("abc"), [1, 2]))
+        self.assertEqual(self.read_list(page("ab", total_items=3), page("c", total_items=3)), (list("abc"), [1, 2]))
+        # No totals at all: only a page that is not full can be the whole list.
+        self.assertEqual(self.read_list(page("a")), (["a"], [1]))
+        with self.assertRaisesRegex(ValueError, "a full page without total_pages or total_items"):
+            self.read_list(page("ab"))
+
+    def test_a_list_cut_short_is_an_error_never_a_shorter_list(self):
+        page = self.page
+        cut_short = {
+            "page 2 of 3 came back empty": [page("ab", 5, 3), page("", 5, 3)],
+            "page 2 came back empty": [page("ab", total_items=5), page("", total_items=5)],
+            # The last page empty: only the page count says where the list ends, and an
+            # empty last page means the list lost items while it was read.
+            "page 2 of 2 came back empty": [page("ab", total_pages=2), page("", total_pages=2)],
+            "page 3 of 3 came back empty": [page("ab", 5, 3), page("cd", 5, 3), page("", 5, 3)],
+            "4 items received, total_items is 5": [page("ab", 5, 2), page("cd", 5, 2)],
+            # Items in a list that says it has no pages, whatever its item count says.
+            "page 1 has items, total_pages is 0": [page("a", 1, 0)],
+            "3 items received, total_items is 2": [page("ab", 2, 2), page("c", 2, 2)],
+            "1 items received, total_items is 9": [page("a", 9, 1)],
+            "page 1 gave total_pages 3 and total_items 5, page 2 gave 2 and 4": [page("ab", 5, 3), page("cd", 4, 2)],
+            "page 1 gave total_pages 2 and total_items 3, page 2 gave None and None": [page("ab", 3, 2), page("c")],
+        }
+        for message, pages in cut_short.items():
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(fetch.ListDidNotAddUp, re.escape(f"/sites did not add up: {message}")) as raised:
+                    self.read_list(*pages, *pages)
+                self.assertEqual(raised.exception.asked, [*range(1, len(pages) + 1)] * fetch.LIST_READS,
+                                 "read again from the first page before giving up")
+        with self.assertRaisesRegex(fetch.ListDidNotAddUp, re.escape("/sites did not add up: page 1 has items, total_pages is 0")):
+            self.read_list(page("a", total_pages=0), page("a", total_pages=0))
+        for value in (-1, 1.5, True, "several"):
+            for key in ("total_items", "total_pages"):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, f"{key} is ") as raised:
+                    self.read_list({"items": ["a"], "total_items": 1, "total_pages": 1, key: value})
+                self.assertNotIsInstance(raised.exception, fetch.ListDidNotAddUp, "a malformed page is not read again")
+
+    def test_a_list_that_changed_while_it_was_read_is_read_again(self):
+        page, log = self.page, io.StringIO()
+        with patch.object(fetch, "PAGE_SIZE", 2), redirect_stderr(log), patch.object(fetch, "get", side_effect=[
+                page("ab", 3, 2), page("", 3, 2),  # a crawl finished part-way through
+                page("ab", 4, 2), page("cd", 4, 2)]) as get:
+            result = fetch.paginate(None, "/sites"), self.asked(get)
+        self.assertEqual(result, (list("abcd"), [1, 2, 1, 2]))
+        self.assertIn("reading a list again: Siteimprove list /sites did not add up: page 2 of 2 came back empty",
+                      log.getvalue())
+
+    def test_a_list_that_does_not_add_up_stops_the_collection(self):
+        problem = fetch.ListDidNotAddUp("Siteimprove list /sites did not add up: 100 items received, total_items is 240")
+        with tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / "sites.json").write_text("last-good")
+            with self.assertRaisesRegex(ValueError, "100 items received"):
+                self.run_collection(temporary, paginate=problem)  # the list of sites itself
+            self.assertEqual((Path(temporary) / "sites.json").read_text(), "last-good")
+        # One site's issues or PDFs: not "unavailable" (None), so the site fails and the run with it.
+        with patch.object(fetch, "paginate", side_effect=problem):
+            for read in (fetch.fetch_site_issues, fetch.fetch_site_pdfs):
+                with self.assertRaises(fetch.ListDidNotAddUp):
+                    read(None, 1)
+        with tempfile.TemporaryDirectory() as temporary:
+            log = self.stopped_collection(temporary, **self.healthy(fetch_site_issues=problem))
+            self.assertFalse((Path(temporary) / "sites.json").exists(), "nothing is written")
+        self.assertIn("! skipping site 1 (https://example.edu): ListDidNotAddUp: Siteimprove list /sites did not add up: "
+                      "100 items received, total_items is 240", log)
 
     def test_pdf_missing_counts_are_unknown_not_zero(self):
         result = fetch.summarize_pdfs([{"url": "https://example.invalid/test.pdf"}])
@@ -435,12 +607,80 @@ class FetchTests(unittest.TestCase):
         self.assertEqual([i["points_you_can_gain"] for i in issues], [None] * 5, "no passed counts, no points")
 
     def test_passed_counts_are_best_effort(self):
-        with patch.object(fetch, "paginate", return_value=[{"rule_id": 2, "occurrences": 10}, {"rule_id": 2, "occurrences": 5},
-                                                           {"rule_id": 3, "occurrences": None}, {"occurrences": 4}]):
-            self.assertEqual(fetch.fetch_site_passed(None, 1), {2: 15})
-        for failure in (self.response_error(503), self.response_error(404), requests.exceptions.ReadTimeout(), ValueError("bad page")):
+        good = [{"rule_id": 2, "occurrences": 10}, {"rule_id": 2, "occurrences": 5}, {"rule_id": 3, "occurrences": 0}]
+        with patch.object(fetch, "paginate", return_value=good):
+            self.assertEqual(fetch.fetch_site_passed(None, 1), {2: 15, 3: 0})
+        for failure in (self.response_error(503), self.response_error(404), requests.exceptions.ReadTimeout(), ValueError("bad page"),
+                        fetch.ListDidNotAddUp("3 items received, total_items is 4")):
             with patch.object(fetch, "paginate", side_effect=failure), redirect_stderr(io.StringIO()):
                 self.assertIsNone(fetch.fetch_site_passed(None, 1), "a points problem must never stop the collection")
+
+    def test_a_passed_count_that_cannot_be_read_is_unknown_not_zero(self):
+        # Dropping the row would leave check 2 out, and a check with no passed
+        # count reads as "never passed": the full weight of the check, as points.
+        issues = [{"rule_id": 2, "conformance": "aa", "occurrences": 10}]
+        fetch.add_points(issues, {})
+        self.assertEqual(issues[0]["points_you_can_gain"], round(fetch.POINTS_PER_WCAG_CHECK, 2),
+                         "what a dropped row would publish")
+        unreadable = ({"rule_id": 2, "occurrences": None}, {"rule_id": 2}, {"occurrences": 4}, {"rule_id": 2, "occurrences": -1},
+                      {"rule_id": 2, "occurrences": 1.5}, {"rule_id": 2, "occurrences": True},
+                      {"rule_id": 2, "occurrences": "many"}, "not a row",
+                      # A check ID no failing check can have, or that cannot be a key at all.
+                      {"rule_id": "", "occurrences": 4}, {"rule_id": "two", "occurrences": 4}, {"rule_id": True, "occurrences": 4},
+                      {"rule_id": -2, "occurrences": 4}, {"rule_id": 2.5, "occurrences": 4},
+                      {"rule_id": [2], "occurrences": 4}, {"rule_id": {"id": 2}, "occurrences": 4})
+        for row in unreadable:
+            log = io.StringIO()
+            with self.subTest(row=row), redirect_stderr(log), \
+                    patch.object(fetch, "paginate", return_value=[{"rule_id": 5, "occurrences": 40}, row]):
+                passed = fetch.fetch_site_passed(None, 7)
+                self.assertIsNone(passed)
+                self.assertIn("no points for site 7", log.getvalue())
+                fetch.add_points(issues, passed)
+                self.assertIsNone(issues[0]["points_you_can_gain"])
+
+
+    def test_check_ids_are_matched_as_whole_numbers(self):
+        # The same checks with their IDs sent as text: matched, and given the points
+        # they get with numbers (the figures of test_contrast_points_come_from_the_target_gap).
+        with patch.object(fetch, "paginate", return_value=[{"rule_id": "2", "occurrences": 10424}, {"rule_id": 69, "occurrences": 363828}]):
+            passed = fetch.fetch_site_passed(None, 1)
+        self.assertEqual(passed, {2: 10424, 69: 363828})
+        issues = [{"rule_id": "2", "conformance": "a", "occurrences": 1212}, {"rule_id": "69", "conformance": "aa", "occurrences": 164}]
+        fetch.add_points(issues, passed, {"accessibility_dci_score": 80, "accessibility_dci_target_score": 81.72})
+        self.assertEqual([issue["points_you_can_gain"] for issue in issues], [1.2, 0.52])
+        # A failing check whose ID can't be read gets no points, and doesn't stop the site.
+        unusable = [{"rule_id": [2], "conformance": "a", "occurrences": 1212}, {"rule_id": "", "conformance": "a", "occurrences": 5}]
+        fetch.add_points(unusable, {2: 10424})
+        self.assertEqual([issue["points_you_can_gain"] for issue in unusable], [None, None])
+
+
+    def test_a_failing_check_whose_id_cannot_be_read_is_left_out_of_the_check_lists(self):
+        rows = [{"rule_id": [2], "conformance": "aa", "occurrences": 4, "pages": 2, "help": {"title": "Unreadable"}},
+                {"rule_id": "9", "conformance": "a", "occurrences": 3, "pages": 1, "help": {"title": "Rule 9"}}]
+        with tempfile.TemporaryDirectory() as temporary:
+            self.run_collection(temporary, **self.healthy(fetch_site_issues=rows, fetch_site_passed={9: 100}))
+            site = json.loads((Path(temporary) / "sites.json").read_text())["sites"][0]
+            rules = json.loads((Path(temporary) / "rules.json").read_text())["rules"]
+        self.assertEqual((site["issues"], site["issue_types"]), (7, 2), "the site's totals still count it")
+        self.assertEqual([rule["rule_id"] for rule in rules], [9], "an ID sent as text is stored as its number")
+        self.assertEqual(rules[0]["sites"][0][:3], [1, 3, 1])
+        self.assertIsNotNone(rules[0]["sites"][0][3], "the readable check keeps its points")
+
+    def test_contrast_points_stay_unknown_beside_a_check_whose_id_cannot_be_read(self):
+        # Rule 2's points (1.198) would leave -0.2 of this target gap: not one check's worth,
+        # so contrast stays unknown. Read as 0, an unreadable ID would hand contrast all 1.0.
+        target = {"accessibility_dci_score": 80, "accessibility_dci_target_score": 81.0}
+        passed = {2: 10424, 69: 363828}
+        for rule_id in (2, [2], "", "two"):
+            with self.subTest(rule_id=rule_id):
+                issues = [{"rule_id": rule_id, "conformance": "a", "occurrences": 1212}, {"rule_id": 69, "conformance": "aa", "occurrences": 164}]
+                fetch.add_points(issues, passed, target)
+                self.assertIsNone(issues[1]["points_you_can_gain"])
+        # With a readable check whose points leave one check's worth, contrast still gets it.
+        issues = [{"rule_id": 2, "conformance": "a", "occurrences": 1212}, {"rule_id": 69, "conformance": "aa", "occurrences": 164}]
+        fetch.add_points(issues, passed, {"accessibility_dci_score": 80, "accessibility_dci_target_score": 81.72})
+        self.assertEqual(issues[1]["points_you_can_gain"], 0.52)
 
 
 class PublicationTests(unittest.TestCase):
