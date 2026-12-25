@@ -191,6 +191,16 @@ test("daily metrics preserve unavailable and zero data with metric-specific cove
   assert.equal(noScores.ready.after, null);
   assert.equal(noScores.ready.change, null);
 });
+test("a sum covers the sites that have the count, and is unknown, not zero, when none does", () => {
+  const pages = s => s.pages_with_issues;
+  assert.equal(core.sumKnown([{ pages_with_issues: 4 }, { pages_with_issues: null }, { pages_with_issues: 0 }, {}], pages), 4);
+  assert.equal(core.sumKnown([{ pages_with_issues: 0 }, { pages_with_issues: null }], pages), 0, "a known zero is a zero");
+  assert.equal(core.sumKnown([{ pages_with_issues: null }, {}], pages), null, "sites, and no site with the count");
+  assert.equal(core.sumKnown([{ pages_with_issues: "12" }, { pages_with_issues: -3 }, { pages_with_issues: NaN }], pages), null,
+    "text, a negative number and NaN are not counts");
+  assert.equal(core.sumKnown([], pages), 0, "no sites: nothing to add up, and nothing missing");
+});
+
 test("month shortcuts clamp month-end and leap dates, never go forward", () => {
   const e = date => ({ date, generated_at: date + "T07:00:00Z", path: date });
   assert.equal(core.baseline([e("2026-02-28"), e("2026-03-01")], e("2026-03-31"), "month").date, "2026-02-28");
@@ -215,4 +225,29 @@ test("CSV escaping prevents formulas but preserves numeric reductions", () => {
   assert.equal(core.csvCell('=HYPERLINK("x")'), `"\'=HYPERLINK(""x"")"`);
   assert.equal(core.csvCell(-300), '"-300"');
   assert.equal(core.csvCell("a,b\nc"), '"a,b\nc"');
+});
+
+test("only an http or https address is ever used as a link", () => {
+  for (const url of ["https://example.edu/lab/", "http://example.edu", "HTTPS://Example.edu/Lab"]) assert.equal(core.webAddress(url), url);
+  assert.equal(core.webAddress("  https://example.edu/lab/\n"), "https://example.edu/lab/", "trimmed");
+  // What a row of the site export could hold instead of a web address.
+  for (const url of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,<p>x</p>", "vbscript:x", "mailto:web@example.edu",
+    "//example.edu/lab/", "example.edu/lab/", "https://", "", null, undefined]) {
+    assert.equal(core.webAddress(url), "", String(url));
+  }
+  // Addresses that parse on their own but, as a link on the published https
+  // page, would be a path on that page's site instead of the site they name.
+  const published = "https://lsa-mis.github.io/accessibilityanalysisreportlsa/dashboard/";
+  for (const url of ["https:example.edu/lab/", "https:/example.edu/lab/", "HTTPS:example.edu"]) {
+    assert.notEqual(new URL(url, published).host, new URL(url).host, `${url} is not where it seems from the published page`);
+    assert.equal(core.webAddress(url), "", url);
+  }
+  // The same rule for http, where the same trap opens on an http page.
+  assert.equal(core.webAddress("http:example.edu/lab/"), "");
+  // Whatever is accepted opens the same place from the published page as on its own.
+  for (const url of ["https://example.edu/lab/", "http://example.edu", "HTTPS://Example.edu/Lab", "https:////example.edu/lab/"]) {
+    const address = core.webAddress(url);
+    assert.notEqual(address, "", url);
+    assert.equal(new URL(address, published).href, new URL(address).href, url);
+  }
 });

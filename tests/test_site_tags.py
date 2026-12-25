@@ -121,11 +121,64 @@ class PrepareTests(unittest.TestCase):
                 by_id, by_url, _ = fetch.load_site_tag_csv(path)
                 overlay_by_id = tag_overlay.load_csv_tags(path.as_uri())[0]
             inventory = fetch.load_inventory_rows(path)
-        self.assertEqual(by_id, {11: ["LSA", "AEM"]})
-        self.assertEqual(by_url, {"https://example.umich.edu/a": ["LSA", "AEM"]})
-        self.assertEqual(overlay_by_id, by_id)
+        self.assertEqual(by_id, {11: ["LSA", "AEM"], 12: []}, "a site without tags is still a site the file knows")
+        self.assertEqual(by_url, {"https://example.umich.edu/a": ["LSA", "AEM"], "https://example.umich.edu/b": []})
+        # The Asana overlay reads the tagged rows only.
+        self.assertEqual(overlay_by_id, {11: ["LSA", "AEM"]})
         self.assertEqual([(row["site_id"], row["pages"], row["tags"]) for row in inventory],
                          [(11, 7, ["LSA", "AEM"]), (12, 0, [])])
+
+    def test_the_exports_page_count_is_a_count_or_unknown(self):
+        sites = [site(13, "https://example.umich.edu/c/", pages='"1,234"'), site(14, "https://example.umich.edu/d/", pages="-3"),
+                 site(15, "https://example.umich.edu/e/", pages="2.5"), site(16, "https://example.umich.edu/f/", pages="")]
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "site-tags.csv"
+            path.write_bytes(published(sites))
+            inventory = fetch.load_inventory_rows(path)
+        self.assertEqual([row["pages"] for row in inventory], [1234, None, None, None])
+
+    def lookups(self, sites):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "site-tags.csv"
+            path.write_bytes(published(sites))
+            log = io.StringIO()
+            with redirect_stderr(log):
+                return fetch.load_site_tag_csv(path), log.getvalue()
+
+    def test_an_untagged_site_does_not_borrow_a_namesakes_tags(self):
+        # Two sites with one name; only the first has tags, and one of them
+        # ("Development" here) is a tag the pages hide sites by.
+        lookups, _ = self.lookups([site(21, "https://example.umich.edu/one/", ["LSA", "Development"], name="Field Station"),
+                                   site(22, "https://example.umich.edu/two/", [], name="Field Station"),
+                                   site(23, "https://example.umich.edu/three/", ["LSA", "WP"], name="Seed Library")])
+
+        def found(site_id, url, name):
+            return fetch.lookup_csv_tags({"id": site_id, "url": url, "site_name": name}, *lookups)
+        self.assertEqual(found(22, "https://example.umich.edu/two/", "Field Station"), [], "its own row says: no tags")
+        self.assertEqual(found(21, "https://example.umich.edu/one/", "Field Station"), ["LSA", "Development"])
+        # Not in the file by ID: the address still finds the right row, tagged or not.
+        self.assertEqual(found(92, "https://example.umich.edu/two/", "Field Station"), [])
+        self.assertEqual(found(91, "https://example.umich.edu/one", "Field Station"), ["LSA", "Development"])
+        # Not in the file by ID or address: a name two rows share does not say which site is meant.
+        self.assertEqual(found(93, "https://example.umich.edu/new/", "Field Station"), [])
+        self.assertEqual(found(94, "https://example.umich.edu/new/", "seed library"), ["LSA", "WP"], "a name one row has still matches")
+        self.assertEqual(found(95, "https://example.umich.edu/new/", "Arboretum"), [])
+
+    def test_rows_that_disagree_about_an_address_or_a_name_are_not_used(self):
+        same_tags = [site(31, "https://example.umich.edu/a/", ["LSA", "WP"], name="Twin"),
+                     site(32, "https://example.umich.edu/b/", ["WP", "LSA"], name="Twin")]
+        (_, by_url, by_name), log = self.lookups(same_tags)
+        self.assertEqual(by_name, {"twin": ["LSA", "WP"]}, "rows that agree are no problem")
+        self.assertNotIn("not used", log)
+        different = [site(41, "https://example.umich.edu/a/", ["LSA", "WP"], name="One"),
+                     site(42, "https://example.umich.edu/a/", ["LSA", "AEM"], name="Two"),
+                     site(43, "https://example.umich.edu/c/", [], name="Two")]
+        (by_id, by_url, by_name), log = self.lookups(different)
+        self.assertEqual(by_id, {41: ["LSA", "WP"], 42: ["LSA", "AEM"], 43: []}, "an ID is never shared")
+        self.assertEqual(by_url, {"https://example.umich.edu/c": []})
+        self.assertEqual(by_name, {"one": ["LSA", "WP"]})
+        self.assertIn("3 rows, 2 with tags; matched 3 by id, 1 by url, 1 by name "
+                      "(2 URL(s) or name(s) shared by rows with different tags are not used)", log)
 
 
 class SummaryTests(unittest.TestCase):
@@ -245,19 +298,20 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.remote_branches(), ["main"])
 
-    def test_write_replaces_only_the_local_file(self):
+    def test_write_replaces_only_the_local_files(self):
         code, out, _ = self.run_command("--write")
         self.assertEqual(code, 0)
         self.assertIn("Nothing is committed", out)
         self.assertEqual(self.csv.read_bytes(), published(self.NEW))
-        self.assertEqual([path.name for path in self.csv.parent.iterdir()], ["site-tags.csv"])
-        self.assertEqual(self.git("status", "--porcelain"), "M data/site-tags.csv")
+        self.assertEqual(sorted(path.name for path in self.csv.parent.iterdir()), ["site-tags-checked.json", "site-tags.csv"])
+        self.assertEqual(json.loads((self.repo / tags.CHECKED_RELATIVE).read_text()), {"export_date": "2026-12-01"})
+        self.assertEqual(self.git("status", "--porcelain"), "M data/site-tags.csv\n?? data/site-tags-checked.json")
         self.assertEqual(self.git("rev-parse", "HEAD"), self.main_commit)
         code, out, _ = self.run_command("--write")
         self.assertEqual(code, 0)
         self.assertIn("Nothing to do", out)
 
-    def test_pull_request_is_one_commit_changing_only_the_csv(self):
+    def test_pull_request_is_one_commit_changing_only_the_tag_files(self):
         code, out, err = self.run_command("--pr")
         self.assertEqual(code, 0, err)
         self.assertIn("Pull request opened: https://example.invalid/pull/7", out)
@@ -272,9 +326,12 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.remote_branches(), ["main", self.BRANCH])
         self.assertEqual(origin("rev-parse", "main"), self.main_commit)
         self.assertEqual(origin("rev-parse", f"{self.BRANCH}^"), self.main_commit)
-        self.assertEqual(origin("diff", "--name-only", "main", self.BRANCH), tags.CSV_RELATIVE)
+        self.assertEqual(origin("diff", "--name-only", "main", self.BRANCH).splitlines(),
+                         [tags.CHECKED_RELATIVE, tags.CSV_RELATIVE])
         committed = subprocess.check_output(["git", "show", f"{self.BRANCH}:{tags.CSV_RELATIVE}"], cwd=self.origin)
         self.assertEqual(committed, published(self.NEW))
+        record = subprocess.check_output(["git", "show", f"{self.BRANCH}:{tags.CHECKED_RELATIVE}"], cwd=self.origin)
+        self.assertEqual(json.loads(record), {"export_date": "2026-12-01"}, "the day the export was downloaded")
         message = origin("log", "-1", "--format=%B", self.BRANCH)
         self.assertIn("3 sites (previously 2): 1 added, 0 removed, 1 retagged.", message)
         self.assertIn("placeholder text instead of user names", message)
@@ -287,13 +344,36 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
         self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
 
-    def test_pull_request_is_skipped_when_main_already_matches(self):
+    def test_an_export_that_changed_nothing_still_records_the_check(self):
         self.download.write_bytes(export(self.OLD))
+        downloaded = datetime(2026, 12, 1, 12).timestamp()
+        os.utime(self.download, (downloaded, downloaded))
+        # A preview says so and writes nothing.
+        code, out, _ = self.run_command()
+        self.assertEqual(code, 0)
+        self.assertIn("already holds this export, so the tags are current. Nothing was written.", out)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        # --pr opens a pull request that changes only the record, which the reminder counts from.
+        code, out, err = self.run_command("--pr")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Pull request opened: https://example.invalid/pull/7", out)
+        request = self.created[0]
+        self.assertEqual(request["--title"], "Confirm site tags data from Dec 1 Siteimprove export")
+        self.assertIn("matches `data/site-tags.csv` exactly", request["body"])
+        self.assertEqual(self.git("diff", "--name-only", "main", self.BRANCH, cwd=self.origin), tags.CHECKED_RELATIVE)
+        self.assertEqual(self.git("status", "--porcelain"), "", "the local checkout is left alone")
+        # Once that is merged, the same export has nothing left to do.
+        self.git("update-ref", "refs/heads/main", f"refs/heads/{self.BRANCH}", cwd=self.origin)
         code, out, _ = self.run_command("--pr")
         self.assertEqual(code, 0)
         self.assertIn("Nothing to do", out)
-        self.assertEqual(self.created, [])
-        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(len(self.created), 1)
+        # An older download than the one recorded is no news either.
+        older = datetime(2026, 11, 20, 12).timestamp()
+        os.utime(self.download, (older, older))
+        code, out, _ = self.run_command("--pr")
+        self.assertIn("Nothing to do", out)
+        self.assertEqual(len(self.created), 1)
 
     def test_pull_request_is_built_from_main_not_local_edits(self):
         self.csv.write_bytes(published(self.NEW))  # say, left over from --write
@@ -343,13 +423,14 @@ class ReminderTests(unittest.TestCase):
     STALE, FRESH = "2026-10-23T16:29:26Z", "2026-12-01T14:32:29Z"
     REMINDER = {"number": 7, "title": "Refresh site-tags.csv (last updated 2026-10-23)"}
 
-    def check(self, updated, issues, dry_run=False, assignees=()):
+    def check(self, updated, issues, dry_run=False, assignees=(), checked="null"):
+        """`updated`: the last commit to the CSV; `checked`: to the record of the last check."""
         calls = []
 
         def fake_gh(*args):
             calls.append(args)
             if args[0] == "api":
-                return updated
+                return checked if f"path={reminder.CHECKED_RELATIVE}&" in args[1] else updated
             return json.dumps(issues) if args[:2] == ("issue", "list") else ""
 
         with patch.object(reminder, "gh", fake_gh):
@@ -376,12 +457,24 @@ class ReminderTests(unittest.TestCase):
         message, changes = self.check(self.FRESH, [self.REMINDER])
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0][:3], ("issue", "close", "7"))
-        self.assertIn("updated on 2026-12-01", changes[0][-1])
+        self.assertIn("imported on 2026-12-01", changes[0][-1])
         self.assertIn("Closed reminder #7", message)
+
+    def test_an_export_that_changed_nothing_counts_as_an_import(self):
+        # The CSV is old, but a recent import found it current and recorded the check.
+        message, changes = self.check(self.STALE, [self.REMINDER], checked=self.FRESH)
+        self.assertEqual(changes[0][:3], ("issue", "close", "7"))
+        self.assertIn("last imported 0 days ago (2026-12-01)", message)
+        self.assertEqual(self.check(self.STALE, [], checked=self.FRESH)[1], [], "no new reminder either")
+        # The newer of the two counts, whichever it is.
+        self.assertEqual(self.check(self.FRESH, [], checked=self.STALE)[1], [])
+        self.assertIn("Opened", self.check(self.STALE, [], checked="2026-10-01T09:00:00Z")[0])
+        with self.assertRaisesRegex(SystemExit, "no commits"):
+            self.check("null", [])
 
     def test_fresh_file_boundary_and_dry_run_touch_nothing(self):
         self.assertEqual(self.check(self.FRESH, []), (
-            "data/site-tags.csv was updated 0 days ago (2026-12-01); the limit is 30. Nothing to do.", []))
+            "The site export was last imported 0 days ago (2026-12-01); the limit is 30. Nothing to do.", []))
         self.assertEqual(self.check("2026-11-01T17:00:00Z", [])[1], [])  # exactly 30 days is not stale yet
         message, changes = self.check(self.STALE, [], dry_run=True)
         self.assertEqual(changes, [])

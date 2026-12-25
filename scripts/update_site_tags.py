@@ -16,7 +16,13 @@ The script then:
   3. Prints what changed.
   4. With --pr, commits the file on a branch cut from the latest main and
      opens a pull request. With --write it only replaces the local file.
-     With neither it changes nothing.
+     With neither it changes nothing. Either way data/site-tags-checked.json
+     goes with the file: it records the date of the export.
+
+An export that matches the committed file exactly changes no tags, but it is
+still a check, and the site tags reminder counts from the last check. So
+--pr then opens a pull request that changes only data/site-tags-checked.json
+(and --write writes only that file).
 """
 
 from __future__ import annotations
@@ -37,6 +43,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CSV_RELATIVE = "data/site-tags.csv"
+# The date of the last export that was imported, whether or not it changed
+# the CSV. The site tags reminder (check_site_tags_age.py) counts from the
+# newest commit to either file, so an export that matches the committed file
+# exactly still shows that someone checked.
+CHECKED_RELATIVE = "data/site-tags-checked.json"
 BASE_BRANCH = "main"
 BRANCH_PREFIX = "update-site-tags-"
 
@@ -357,7 +368,8 @@ class Summary:
                     lines += ["", "</details>"]
             lines += ["", "## After merging", "",
                       "Tags apply at the next daily refresh. To apply them sooner, run "
-                      f"**Actions → Refresh Siteimprove data** on `{BASE_BRANCH}`."]
+                      f"**Actions → Refresh Siteimprove data** on `{BASE_BRANCH}`. "
+                      f"`{CHECKED_RELATIVE}` records the date of this export, and the site tags reminder counts from it."]
         return "\n".join(lines) + "\n"
 
 
@@ -421,22 +433,44 @@ def gh(*args: str) -> str:
         raise ExportError("--pr needs the GitHub CLI: https://cli.github.com") from None
 
 
-def write_local(cleaned: bytes) -> Path:
-    target = ROOT / CSV_RELATIVE
+def write_local(relative: str, content: bytes) -> Path:
+    target = ROOT / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".site-tags-")
     with os.fdopen(handle, "wb") as stream:
-        stream.write(cleaned)
+        stream.write(content)
     os.replace(temporary, target)
     return target
 
 
-def latest_base() -> tuple[str, bytes | None]:
-    """Fetch main and return (its commit, the CSV it holds)."""
+def read_local(relative: str) -> bytes | None:
+    target = ROOT / relative
+    return target.read_bytes() if target.exists() else None
+
+
+def checked_record(day: date) -> bytes:
+    """The content of CHECKED_RELATIVE for an export made on `day`."""
+    return (json.dumps({"export_date": day.isoformat()}, indent=2) + "\n").encode()
+
+
+def recorded_date(record: bytes | None) -> date | None:
+    """The export date in a CHECKED_RELATIVE file, or None when there is none to read."""
+    try:
+        return date.fromisoformat(json.loads(record)["export_date"])
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def latest_base() -> tuple[str, bytes | None, bytes | None]:
+    """Fetch main and return (its commit, the CSV it holds, its record of the last check)."""
     git("fetch", "--quiet", "origin", BASE_BRANCH)
     commit = git("rev-parse", "FETCH_HEAD").stdout.decode().strip()
-    shown = git("show", f"{commit}:{CSV_RELATIVE}", check=False)
-    return commit, shown.stdout if shown.returncode == 0 else None
+
+    def shown(relative: str) -> bytes | None:
+        found = git("show", f"{commit}:{relative}", check=False)
+        return found.stdout if found.returncode == 0 else None
+
+    return commit, shown(CSV_RELATIVE), shown(CHECKED_RELATIVE)
 
 
 def unused_branch(name: str) -> str:
@@ -449,8 +483,9 @@ def unused_branch(name: str) -> str:
     raise ExportError(f"Branches {name} to {name}-9 already exist on GitHub. Delete the stale ones first.")
 
 
-def open_pull_request(cleaned: bytes, base: str, title: str, commit_body: str, body: str, day: date) -> str:
-    """Commit the file on a new branch from `base` and open a pull request.
+def open_pull_request(files: dict[str, bytes], base: str, title: str, commit_body: str, body: str, day: date) -> str:
+    """Commit the files (path in the repository -> content) on a new branch
+    from `base` and open a pull request.
 
     Works in a temporary worktree, like publish_progress.py, so the local
     checkout (its branch and any uncommitted work) is left alone.
@@ -466,10 +501,11 @@ def open_pull_request(cleaned: bytes, base: str, title: str, commit_body: str, b
         checkout = Path(temporary) / "checkout"
         git("worktree", "add", "--quiet", "--detach", str(checkout), base)
         try:
-            target = checkout / CSV_RELATIVE
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(cleaned)
-            git("add", CSV_RELATIVE, cwd=checkout)
+            for relative, content in files.items():
+                target = checkout / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+                git("add", relative, cwd=checkout)
             git("commit", "--quiet", "-m", f"{title}\n\n{commit_body}", cwd=checkout)
             git("push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", cwd=checkout)
         finally:
@@ -481,21 +517,73 @@ def open_pull_request(cleaned: bytes, base: str, title: str, commit_body: str, b
     return created.splitlines()[-1] if created else branch
 
 
+def warn_about_local_changes() -> None:
+    """After a pull request: local edits to the files it changes would block pulling it once merged."""
+    status = git("status", "--porcelain", "--", CSV_RELATIVE, CHECKED_RELATIVE).stdout.decode()
+    for line in status.splitlines():
+        path = line[3:]
+        undo = f"run `git checkout -- {path}`" if not line.startswith("??") else f"delete {path}"
+        print(f"Your local {path} has uncommitted changes: {undo} before you pull the merged update.")
+
+
+CONFIRM_BODY = """\
+## Summary
+
+The {label} per-site export from Siteimprove matches `{csv}` exactly, so the tags on the dashboard are current. \
+This pull request changes only `{record}`, which records the date of the export that was checked.
+
+## After merging
+
+Nothing changes on the dashboard. The site tags reminder counts from this check, so an open reminder closes.
+"""
+
+
+def record_check(arguments: argparse.Namespace, base: str, compared_with: str, exported: date, label: str,
+                 record: bytes, current_record: bytes | None) -> None:
+    """The export matches the committed CSV exactly. The tags are current; what
+    is left is to record the check, which is what the site tags reminder counts from."""
+    recorded = recorded_date(current_record)
+    if recorded is not None and recorded >= exported:
+        print(f"Nothing to do: {compared_with} already holds this export, and its check is recorded.")
+    elif arguments.pr:
+        title = f"Confirm site tags data from {label} Siteimprove export"
+        url = open_pull_request(
+            {CHECKED_RELATIVE: record}, base, title,
+            f"The export matches {CSV_RELATIVE} exactly. This records the check, which the site tags reminder counts from.",
+            CONFIRM_BODY.format(label=label, csv=CSV_RELATIVE, record=CHECKED_RELATIVE), exported)
+        print(f"{compared_with} already holds this export, so the tags are current.")
+        print(f"Pull request opened: {url}")
+        print("It only records the check. After it merges, the site tags reminder counts from it.")
+        warn_about_local_changes()
+    elif arguments.write:
+        print(f"{compared_with} already holds this export, so the tags are current. "
+              f"Wrote {write_local(CHECKED_RELATIVE, record)}, which records the check. Nothing is committed: commit it.")
+    else:
+        print(f"{compared_with} already holds this export, so the tags are current. Nothing was written. "
+              "Run again with --pr to record the check, which the site tags reminder counts from.")
+
+
 def run(arguments: argparse.Namespace) -> int:
     export = arguments.export.expanduser()
     if not export.is_file():
         raise ExportError(f"{export} is not a file.")
     cleaned, rows, withheld = prepare(export.read_bytes())
+    names_note = (f"\nNote: {export} still lists user names. Delete it once the update is in."
+                  if any(normalize(name) == USERS_COLUMN for name in withheld) else "")
 
+    exported = date.fromtimestamp(export.stat().st_mtime)
+    label = f"{exported:%b} {exported.day}"
+    record = checked_record(exported)
     if arguments.pr:
-        base, current = latest_base()
+        base, current, current_record = latest_base()
         compared_with = f"`{BASE_BRANCH}` on GitHub"
     else:
-        target = ROOT / CSV_RELATIVE
-        base, current = "", (target.read_bytes() if target.exists() else None)
+        base, current, current_record = "", read_local(CSV_RELATIVE), read_local(CHECKED_RELATIVE)
         compared_with = f"your local `{CSV_RELATIVE}`"
     if current == cleaned:
-        print(f"Nothing to do: {compared_with} already holds this export.")
+        record_check(arguments, base, compared_with, exported, label, record, current_record)
+        if names_note:
+            print(names_note)
         return 0
 
     try:
@@ -503,8 +591,6 @@ def run(arguments: argparse.Namespace) -> int:
     except ExportError as error:
         raise ExportError(f"The current {CSV_RELATIVE} could not be read. {error}") from None
     summary = summarize(current_rows, rows)
-    exported = date.fromtimestamp(export.stat().st_mtime)
-    label = f"{exported:%b} {exported.day}"
     print(summary.markdown(label, withheld))
     print(f"(Compared with {compared_with}.)\n")
     if not arguments.force:
@@ -516,20 +602,19 @@ def run(arguments: argparse.Namespace) -> int:
         if any(normalize(name) == USERS_COLUMN for name in withheld):
             commit_body += ('\n"Users with access" holds the placeholder text instead of user names,\n'
                             "since this repository is public.")
-        url = open_pull_request(cleaned, base, title, commit_body,
+        url = open_pull_request({CSV_RELATIVE: cleaned, CHECKED_RELATIVE: record}, base, title, commit_body,
                                 summary.markdown(label, withheld, pull_request=True), exported)
         print(f"Pull request opened: {url}")
         print("After it merges, the tags apply at the next daily refresh.")
-        if git("status", "--porcelain", "--", CSV_RELATIVE).stdout.strip():
-            print(f"Your local {CSV_RELATIVE} has uncommitted changes. Run "
-                  f"`git checkout -- {CSV_RELATIVE}` before you pull the merged update.")
+        warn_about_local_changes()
     elif arguments.write:
-        print(f"Wrote {write_local(cleaned)}. Nothing is committed.")
+        print(f"Wrote {write_local(CSV_RELATIVE, cleaned)} and {write_local(CHECKED_RELATIVE, record)}. "
+              "Nothing is committed: commit both files.")
     else:
         print("Preview only: nothing was written. Run again with --pr to open a pull request, "
               "or --write to replace the local file.")
-    if any(normalize(name) == USERS_COLUMN for name in withheld):
-        print(f"\nNote: {export} still lists user names. Delete it once the update is in.")
+    if names_note:
+        print(names_note)
     return 0
 
 

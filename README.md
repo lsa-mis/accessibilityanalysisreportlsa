@@ -15,7 +15,7 @@ Daily 02:00 Detroit   Refresh Siteimprove data (start time is best effort)
         └─ team boards: WordPress, Courses Site, Infrastructure, DS/RSE
 
 Mondays 09:00 Detroit  Site tags reminder
-   └─ opens an issue when data/site-tags.csv is over 30 days old; closes it after an update
+   └─ opens an issue when the site export was last imported over 30 days ago; closes it after the next import
 ```
 
 The refresh, the Pages deploy and Asana writes run only on `main`. Don't run live workflows to test a branch.
@@ -41,7 +41,7 @@ The refresh reads Siteimprove's existing results (it never asks for a recrawl) a
 Tags come only from `data/site-tags.csv`, an export of the site labels set in Siteimprove (the API can't read them). Refresh it monthly, or whenever tagging changes:
 
 1. In Siteimprove, choose **Settings → Sites → Export**. Clear any search or filter first.
-2. Run `python3 scripts/update_site_tags.py ~/Downloads/sites.csv --pr` and merge the pull request it opens.
+2. Run `python3 scripts/update_site_tags.py ~/Downloads/sites.csv --pr` and merge the pull request it opens. If nothing changed in Siteimprove, the pull request only records the check (`data/site-tags-checked.json`), which is what the reminder counts from.
 
 **Never commit the raw export.** It names every user with access to each site, and this repository is public. The script removes those names. More: [docs/site-tags.md](docs/site-tags.md).
 
